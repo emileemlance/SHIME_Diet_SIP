@@ -1,0 +1,310 @@
+---
+title: "SHIME DADA2"
+author: "Emilee Lance"
+date: "2025-07-08"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+##Load Libraries
+```{r libraries, echo = FALSE, warning = FALSE}
+library(knitr)
+library(BiocStyle)
+library(ggplot2)
+library(gridExtra)
+library(dada2)
+library(phyloseq)
+library(DECIPHER)
+library(phangorn)
+library(tidyverse)
+library(microViz)
+library(ggtext)
+library(ggraph)
+library(DT)
+library(dplyr)
+library(rcompanion)
+library(decontam)
+```
+
+##Load and format the Fastq Files
+These were obtained from the CQLS infrastructure.
+Files found here: /nfs2/hts/nextseq/250530_VH00571_564_AAGKCHLM5/L1-dual-8bp-0mm
+```{r Fastq files, warning = FALSE}
+path <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Genomics/FastQ_files"
+#sort forward and reverse reads
+fnFs <- sort(list.files(path, pattern="_R1_001.fastq.gz", full.names = TRUE))
+fnRs <- sort(list.files(path, pattern="_R2_001.fastq.gz", full.names = TRUE))
+#extract sample names
+sample.names <- sapply(strsplit(basename(fnFs), "-"), `[`, 7)
+sample.names <- sub("_R1_001.fastq.gz", "", sample.names)
+#quality check
+plotQualityProfile(fnFs[1:2])
+plotQualityProfile(fnRs[1:2])
+```
+
+##Filter and Trim the Fastq Files
+Forward and reverse files are matched, trimmed based on quality of reads with a maximum error rate of 2, then filtered. Trimmed and filtered files are placed in a new folder.
+```{r}
+filt_path <- file.path(path, "filtered_redo_again") 
+if(!file_test("-d", filt_path)) dir.create(filt_path)
+
+filtFs_redo_again <- file.path(filt_path, paste0(sample.names, "_F_filt.fastq.gz"))
+filtRs_redo_again <- file.path(filt_path, paste0(sample.names, "_R_filt.fastq.gz"))
+
+out_redo_again <- filterAndTrim(fnFs, filtFs_redo_again, fnRs, filtRs_redo_again, truncLen=c(240,230),maxN=0, maxEE=2, truncQ=2, rm.phix=TRUE,compress=TRUE, multithread=FALSE)
+
+head(out_redo_again)
+dim(out_redo_again)
+```
+
+##Evaluate Error Rates
+```{r errors}
+#Learn error rates
+errF_redo_again <- learnErrors(filtFs_redo_again, multithread=TRUE)
+errR_redo_again <- learnErrors(filtRs_redo_again, multithread=TRUE)
+plotErrors(errF_redo_again, nominalQ=TRUE)
+
+#Subset existing file names
+filtFs_redo_again <- filtFs_redo_again[file.exists(filtFs_redo_again)]
+filtRs_redo_again <- filtRs_redo_again[file.exists(filtRs_redo_again)]
+
+#Sample Inference Data
+dadaFs_redo_again <- dada(filtFs_redo_again, err=errF_redo_again, multithread=TRUE)
+dadaRs_redo_again <- dada(filtRs_redo_again, err=errR_redo_again, multithread=TRUE)
+dadaFs_redo_again[[1]]
+```
+
+##Merge Pairs and Remove Chimeras
+```{r pairs}
+#Merge Paired Reads
+mergers_redo_again <- mergePairs(dadaFs_redo_again, filtFs_redo_again, dadaRs_redo_again, filtRs_redo_again, verbose=TRUE)
+# Inspect the merger data.frame from the first sample
+head(mergers_redo_again[[1]])
+
+#Construct Sequence Table
+seqtab_redo_again <- makeSequenceTable(mergers_redo_again)
+dim(seqtab_redo_again)
+table(nchar(getSequences(seqtab_redo_again))) # most reads are 252 and 253 bp long
+```
+
+##Remove reads with varied lengths
+```{r length}
+# Get the sequence lengths
+seq_lengths <- nchar(getSequences(seqtab_redo_again))
+
+# Identify sequences with lengths between 252 and 254 bp (inclusive)
+keep_seqs <- seq_lengths >= 252 & seq_lengths <= 253
+
+# Subset the sequence table to keep only those sequences
+seqtab_redo_again_filtered <- seqtab_redo_again[, keep_seqs]
+```
+
+##Look at Sample Reads Throughout the Pipeline
+```{r, warning = FALSE}
+#Remove chimeras
+seqtab.nochim_redo_again <- removeBimeraDenovo(seqtab_redo_again_filtered, method="consensus", multithread=TRUE, verbose=TRUE)
+dim(seqtab.nochim_redo_again)
+sum(seqtab.nochim_redo_again)/sum(seqtab_redo_again)
+
+
+#Track samples
+getN_redo_again <- function(x) sum(getUniques(x))
+track_redo_again <- cbind(out_redo_again, sapply(dadaFs_redo_again, getN_redo_again), sapply(dadaRs_redo_again, getN_redo_again), sapply(mergers_redo_again, getN_redo_again), rowSums(seqtab.nochim_redo_again))
+colnames(track_redo_again) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
+rownames(track_redo_again) <- sample.names
+head(track_redo_again)
+track_redo_again <- as.data.frame(track_redo_again)
+track_redo_again$percent_retained <- ((track_redo_again$nonchim)/(track_redo_again$input))*100
+```
+
+##Format the Sequence file
+```{r format}
+# New sample names
+new_names <- c(
+  "250403_ContaminationControl_A", "250403_ContaminationControl_B", "250403_ContaminationControl_C",
+  "250403_ContaminationControl_D", "250409_ContaminationControl_E", "250409_ContaminationControl_F",
+  "250409_ContaminationControl_G", "250409_ContaminationControl_H", "250409_ContaminationControl_I",
+  "250409_ContaminationControl_J", "250409_ContaminationControl_K", "250415_ContaminationControl_L",
+  "250415_ContaminationControl_M", "250415_ContaminationControl_N", "250415_ContaminationControl_O",
+  "250415_ContaminationControl_P", "250415_ContaminationControl_Q", "250415_ContaminationControl_R",
+  "250415_ContaminationControl_S", "250415_ContaminationControl_T", "250415_ContaminationControl_U",
+  "250415_ContaminationControl_V", "250415_ContaminationControl_W", "250415_ContaminationControl_X",
+  "250415_ContaminationControl_Y", "250415_ContaminationControl_Z", "250415_ContaminationControl_AA",
+  "250415_ContaminationControl_AB", "250415_ContaminationControl_AC", "250415_ContaminationControl_AD",
+  "250415_ContaminationControl_AE"
+)
+############################################################################
+# Identify the rows to rename
+old_names <- rownames(seqtab.nochim_redo_again)
+target_rows <- grep("^ContaminationControl_S", old_names)
+
+# Extract the numeric suffixes from the old names
+suffixes <- sub("^ContaminationControl_", "", old_names[target_rows])
+
+# Combine new base names with the original suffixes
+new_names <- paste0(new_names, "_", suffixes)
+
+# Apply the new names
+rownames(seqtab.nochim_redo_again)[target_rows] <- new_names
+
+
+# now for the two negative
+new_names1 <- c("250411_Neg_X_1","250412_Neg_X_2")
+
+# Identify the rows to rename
+old_names <- rownames(seqtab.nochim_redo_again)
+target_rows1 <- grep("Neg_X", old_names)
+
+# Extract the numeric suffixes from the old names
+suffixes1 <- sub("^[0-9]+_Neg_X_.", "", old_names[target_rows1])
+
+
+# Combine new base names with the original suffixes
+new_names1 <- paste0(new_names1, suffixes1)
+
+# Apply the new names
+rownames(seqtab.nochim_redo_again)[target_rows1] <- new_names1
+
+# Remove "_F_filt.fastq.gz"
+rownames(seqtab.nochim_redo_again) <- sub("_S[0-9]+_F_filt.fastq.gz$", "", rownames(seqtab.nochim_redo_again))
+```
+
+##Assign Taxonomy Using GTDB
+```{r taxonomy}
+#assign taxonomy to genus level
+taxa_redo_again <- assignTaxonomy(seqtab.nochim_redo_again, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/GTDB_bac120_arc122_ssu_r202_Genus.fa.gz", multithread=TRUE)
+#assign taxonomy to species level
+taxa_redo_again <- addSpecies(taxa_redo_again, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/GTDB_bac120_arc122_ssu_r202_Species.fa.gz")
+```
+
+##Create the Phyloseq object
+```{r phyloseq}
+#phyloseq
+ps_redo_again <- phyloseq(otu_table(seqtab.nochim_redo_again, taxa_are_rows=FALSE), 
+               sample_data(samdf), 
+               tax_table(taxa_redo_again))
+
+
+#filter
+ps_redo_again <- ps_redo_again %>%
+  # Any taxa not found in at least 2 samples are removed
+  microViz::tax_filter(min_prevalence = 2, undetected = 0) %>%
+  # Remove any unwanted reads
+  microViz::tax_select(c("Mitochondria", "Chloroplast", "Eukaryota"), deselect = TRUE) %>%
+  microViz::tax_select(c("Bacteria, Phylum"), deselect = TRUE)
+nrow(ps_redo_again@tax_table)
+
+#Add ASVs
+ps_redo_again <-
+ps_redo_again %>% 
+  tax_name(
+    prefix = "ASV",
+    rank = NA,
+    pad_number = TRUE,
+    sep = "_"
+  )
+
+# pull taxa for database comparison
+genomic_taxa <- as.data.frame(ps_redo_again@tax_table) %>%
+  rename(
+    Domain = Kingdom
+  )
+
+ps_redo_again <- ps_redo_again %>%
+# Fix names for taxonomic ranks not identified
+  microViz::tax_fix(suffix_rank = "current", anon_unique = T, unknown = NA)
+
+View(ps_redo_again@tax_table)
+```
+
+##Comparison with the Proteomics Database
+MGnify database file from here: https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/human-gut/v2.0.2/genomes-all_metadata.tsv
+
+```{r database}
+genome_metadata <- read_tsv("C:/Users/emile/Downloads/genomes-all_metadata (3).tsv")
+MGnify_taxa <- as.data.frame(genome_metadata)
+rownames(MGnify_taxa) <- MGnify_taxa[,1]
+MGnify_taxa <- MGnify_taxa[, "Lineage", drop = FALSE]
+View(MGnify_taxa)
+# Now separate the Lineage into taxonomy
+MGnify_taxa_table <- MGnify_taxa %>%
+  separate(Lineage, into = c("Domain", "Phylum", "Class", "Order", "Family", "Genus", "Species"), sep = ";") %>%
+  mutate(
+    Domain = sub("d__", "", Domain),
+    Phylum = sub("p__", "", Phylum),
+    Class = sub("c__", "", Class),
+    Order = sub("o__", "", Order),
+    Family = sub("f__", "", Family),
+    Genus = sub("g__", "", Genus),
+    Species = sub("s__", "", Species)
+  )
+
+
+MGnify_taxa_table <- MGnify_taxa_table %>%
+ mutate(Species = str_remove(Species, paste0("^", Genus, "\\s*")))
+
+MGnify_taxa_table <- MGnify_taxa_table %>%
+ mutate(across(everything(), ~na_if(.x, "")))
+
+
+
+View(MGnify_taxa_table)
+dim(MGnify_taxa_table)
+
+#aggregate the dataframe
+MGnify_taxa_table$row_id <- rownames(MGnify_taxa_table)
+
+# Group by all columns except row_id
+MGnify_aggregated <- MGnify_taxa_table %>%
+  group_by(across(-row_id)) %>%
+  summarise(row_names = paste(row_id, collapse = ", "), .groups = "drop")
+
+
+#look at 16S genomic taxonomy  - from GTDB assignment
+View(genomic_taxa)
+genomic_taxa$row_id <- rownames(genomic_taxa)
+genomic_aggregated <- genomic_taxa %>%
+  group_by(across(-row_id)) %>%
+  summarise(row_names = paste(row_id, collapse = ", "), .groups = "drop")
+
+# Perform anti join on all columns
+unmatched_taxa <- anti_join(genomic_aggregated, MGnify_aggregated, by = c("Domain","Phylum","Class","Order","Family","Genus"))
+View(unmatched_taxa)
+
+# Create tallies at various levels
+# Define the taxonomic levels
+levels_to_match <- list(
+  To_Family = c("Domain", "Phylum", "Class", "Order", "Family"),
+  To_Genus = c("Domain", "Phylum", "Class", "Order", "Family", "Genus"),
+  To_Species = c("Domain", "Phylum", "Class", "Order", "Family", "Genus", "Species")
+)
+
+# Function to count matches at each level
+count_matches <- function(levels) {
+  MGnify_taxa_table %>%
+    group_by(across(all_of(levels))) %>%
+    summarise(n = n(), .groups = "drop") %>%
+    right_join(genomic_taxa, by = levels) %>%
+    pull(n) %>%
+    replace_na(0)
+}
+
+# Add the match counts to genomic_taxa
+genomic_taxa <- genomic_taxa %>%
+  mutate(
+    `To Family` = count_matches(levels_to_match$To_Family),
+    `To Genus` = count_matches(levels_to_match$To_Genus),
+    `Exact Match` = count_matches(levels_to_match$To_Species)
+  )
+
+#Summary
+genomic_taxa %>%
+  summarise(
+    Zero_To_Family = sum(`To Family` == 0),
+    Zero_To_Genus = sum(`To Genus` == 0),
+    Zero_Exact_Match = sum(`Exact Match` == 0)
+  )
+```

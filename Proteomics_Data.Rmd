@@ -1,0 +1,700 @@
+---
+title: "Proteomics"
+output: pdf_document
+date: "2025-04-18"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Load Libraries
+
+```{r load packages, echo = FALSE}
+library(dplyr) # required for datafram manipulation
+library(tidyverse) # maybe needed for one function (map_dfr)
+library(httr) # same as above
+library(tidyr)
+library(readr) # importing files
+library(phyloseq) # phyloseq
+library(ggplot2)
+library(microViz)
+library(ggpubfigs) # only if using color friendly palettes
+library(data.table) # required for KEGG annotations
+library(IRdisplay) # required for KEGG annotations
+library(KEGGREST) # required for KEGG annotations
+library(MGnifyR) # required for KEGG annotations
+library(pathview) # required for KEGG annotations
+library(tidyjson) # required for KEGG annotations
+
+path <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures"
+```
+
+## Aesthetics
+```{r}
+diet_colors <- c("High-Fiber" = "darkgreen", "High-Protein" = "orange")
+
+
+```
+
+## Functions
+```{r}
+# Set up the MGnifyR function
+collect_pathways <- function(ids_list) {
+    pathways = list()
+    for (id in ids_list) { 
+        current_pathway = as.list(keggLink("pathway", id))
+        for (index in grep("map", current_pathway)) {        
+            clean_id = gsub("*path:", "", current_pathway[index])
+            # Discarding chemical structure (map010XX), global (map011XX), and overview (map012XX) maps
+            prefix = substring(clean_id, 1, 6)
+            if(is.na(match("map010", prefix)) & is.na(match("map011", prefix)) & is.na(match("map012", prefix)) ){
+                pathways = append(pathways, clean_id)
+            }
+        }
+    }
+    return(pathways)
+}
+```
+
+## Load Spectra Count File
+Got the combined_protein.csv file from RM, after matching protein IDs to taxonomic identifiers.
+Proteomic Database Source: 
+
+```{r}
+proteomics_data <- read.csv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_protein.csv" )
+View(proteomics_data)
+
+protein_data <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_protein.tsv")
+View(protein_data)
+
+peptide_data <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_peptide.tsv")
+View(peptide_data)
+
+ion_data <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_ion.tsv")
+View(ion_data)
+
+genome_data <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_ion.tsv")
+
+labelled_data <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Gut_simulator_luminal_contents/PSMnoPCTinulin/SIP_filtered_psms.tsv")
+```
+
+## Reformat the column and row names
+```{r}
+# Set the first row as column names
+colnames(proteomics_data) <- as.character(unlist(proteomics_data[1, ]))
+# Remove the first row (now used as header)
+proteomics_data <- proteomics_data[-1, ]
+# Change Column Names to be more readable
+colnames(proteomics_data) <- gsub("PanC_20250226_04_DDA_", "Sample_", colnames(proteomics_data))
+# Change row names
+rownames(proteomics_data) <- proteomics_data[, 1] 
+# View the new format
+View(proteomics_data)
+```
+
+
+
+## Create different matrices
+```{r}
+# OTU Table
+otu_table <- proteomics_data[ , c(10:33)] 
+colnames(otu_table) <- gsub(" Intensity", "", colnames(otu_table))
+otu_table[] <- lapply(otu_table, as.numeric)
+#remove all empty rows
+otu_table <- otu_table[rowSums(otu_table == 0, na.rm = TRUE) != ncol(otu_table), ]
+#apply transformation to eliminate errors caused by integer coersion due to large values
+scalingfactor <- 1000
+otu_table[] <- otu_table/ scalingfactor  # scaling transformation
+# Convert to integer (if necessary)
+otu_table[] <- sapply(otu_table, function(x) as.integer(round(x))) 
+
+
+# normalize to relative abundance
+#otu_rel_abund <- sweep(otu_table, 2, colSums(otu_table), FUN = "/")
+# Optional: Multiply by 100 to convert to percentage
+#otu_rel_abund <- otu_rel_abund * 100
+#otu_table < - otu_rel_abund
+View(otu_table)
+
+
+# Taxonomy table
+tax_table <- proteomics_data[ , c(3,5)]
+
+# identify rows missing all taxonomic information
+blank_rows <- tax_table[trimws(tax_table$Organism) == "", ]
+nrow(blank_rows)
+
+#remove these rows
+tax_table <- tax_table[tax_table$Organism != "", ]
+
+# Split Organims information
+tax_table <- tax_table %>%
+  separate(Organism, into = c("Domain", "Phylum", "Class", "Order", "Family", "Genus", "Species"), sep = ";") %>%
+  mutate(
+    Domain = sub("d__", "", Domain),
+    Phylum = sub("p__", "", Phylum),
+    Class = sub("c__", "", Class),
+    Order = sub("o__", "", Order),
+    Family = sub("f__", "", Family),
+    Genus = sub("g__", "", Genus),
+    Species = sub("s__", "", Species)
+  )
+tax_table <- tax_table[-1, ]
+
+
+# Remove genus from the species column
+tax_table <- tax_table %>%
+ mutate(Species = ifelse(
+ str_starts(Species, paste0(Genus, " ")),
+ str_remove(Species, paste0("^", Genus, " ")),
+ Species
+ ))
+
+
+
+# View the result
+View(tax_table)
+
+# Create dataframe for comparison with genomic data
+protein_taxa <- tax_table[ , -8]
+
+# change Domain to Kingdom to match
+protein_taxa <- protein_taxa %>%
+  rename(Kingdom = Domain)
+
+# Remove suffixes like _A, _XYZ from all character columns
+protein_taxa <- protein_taxa %>%
+  mutate(across(where(is.character), ~ str_remove(., "_[A-Z]+$")))
+
+
+# Sample Data
+sam_table <- read.csv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/sample_metadata.csv")
+rownames(sam_table) <- sam_table[, 1] 
+sam_table$Vessel_num <- sam_table$Vessel
+sam_table$Vessel <- substr(sam_table$Vessel_num, 1, 2)
+sam_table$Relative.Time <- ifelse(sam_table$Timepoint == 0, "Before", "After")
+sam_table$Vessel <- factor(sam_table$Vessel, 
+                                        levels = c("AC", "TC", "DC"))
+```
+
+## Save files for protein matching
+```{r}
+write.csv(peptide_data$Protein, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/peptide_ids.csv", row.names = FALSE)
+
+write.csv(protein_data$Protein, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/protein_ids.csv", row.names = FALSE)
+
+
+# 5/15/25 ran uhgp_cluster_hits.faa file in GHOST Koala, results saved as GHOSTkoala_results and uploaded here
+protein_ko_table <- read.table("C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/GHOSTkoala_results.txt", sep = "\t", header = FALSE, fill= TRUE)
+```
+
+
+# Get pathways for KOs in samples
+```{r}
+# Create corresponding KO list
+colnames(protein_ko_table) <- c("Protein", "KO")
+KO_list <- as.list(unique(protein_ko_table$KO))
+#remove ""
+KO_list <- KO_list[KO_list != ""]
+# create small test list
+KO_list_test <- KO_list[c(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30)]
+
+# get pathways
+KO_list_pathways <- collect_pathways(KO_list_test)
+```
+
+#For KEGG Inquiries
+###doesnt seem to do any better than the above function and takes ~ 50 minutes
+
+``` {r}
+# Function to split KO IDs into chunks of N
+split_into_chunks <- function(vec, chunk_size = 10) {
+  split(vec, ceiling(seq_along(vec) / chunk_size))
+}
+
+ko_ids_kegg <- paste0("ko:", protein_ko_table$KO)
+ko_chunks <- split_into_chunks(ko_ids_kegg, chunk_size = 10)
+pathway_links <- list()
+
+for (i in seq_along(ko_chunks)) {
+  Sys.sleep(1)  # be gentle with the server
+  
+  # Give update every 10 chunks
+  if (i %% 10 == 0) {
+    message("Processed ", i, " chunks out of ", length(ko_chunks))
+  }
+
+  tryCatch({
+    # Process the current chunk
+    res <- keggLink("pathway", ko_chunks[[i]])
+    pathway_links <- c(pathway_links, res)
+  }, error = function(e) {
+    message("Error on chunk: ", paste(ko_chunks[[i]], collapse = ", "))
+  })
+}
+
+message("Processing complete!")
+
+pathway_df <- data.frame(
+  ko = sub("ko:", "", names(s)),
+  pathway = sub("path:", "", unlist(pathway_links)),
+  stringsAsFactors = FALSE
+)
+
+View(pathway_df)
+colnames(pathway_df) <- c("KO", "Pathway")
+
+#pathway_links <- keggLink("pathway", ko_ids_kegg)
+#module_links <- keggLink("module", ko_ids_kegg)
+
+
+
+
+
+#kegg_path <- keggLink("pathway", "ko")
+#kegg_mod <- keggLink("module", "ko")
+
+#kegg_key <- data.frame(
+#  KeggOrtholog = names(kegg_key),
+#  pathway = unname(kegg_key),
+#  stringsAsFactors = FALSE
+#)
+
+#kegg_key$KeggOrtholog <- gsub("ko:", "", as.character(kegg_key$KeggOrtholog))
+
+pathway_key <- pathway_df[grepl("map", pathway_df$Pathway, ignore.case = TRUE), ]
+ko_key <- pathway_df[grepl("ko", pathway_df$Pathway, ignore.case = TRUE), ]
+
+kegg_key <- merge.data.frame(ko_key, pathway_key, by = "KO")
+
+kegg_key <- kegg_key %>%
+  rename(
+  KO.functional.ortholog = Pathway.x,
+  KEGG.pathway.map = Pathway.y
+)
+## this kegg_key contains all KOs in the dataset matched with functional orthologs and pathways
+
+compiled_KO <- merge.data.frame(kegg_key, protein_ko_table, by = "KO")
+View(compiled_KO)
+
+
+#create sample compiled dataframe
+peptide_table <- subset.data.frame(peptide_data,select = c("Protein", "Protein Description", grep("^PanC_20250226_04_DDA_.* Intensity$", names(peptide_data), value = TRUE)))
+peptide_table <- peptide_table[,!grepl("MaxLFQ", names(peptide_table))]
+
+peptide_ko_table <- merge.data.frame(peptide_table, compiled_KO, by = "Protein")
+
+```
+
+## Pull KEGG information
+```{r}
+# Create the MGnifyClient object with caching enabled, this is important for interacting with and fetching data from the MGnify database
+mg <- MgnifyClient(
+  useCache = TRUE,
+  cacheDir = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics" # Set this to your desired cache directory
+  )
+mg <- MgnifyClient(
+  useCache = TRUE,
+  cacheDir = "C:/MGnifyCache" # Set this to your desired cache directory
+  )
+
+## example genome
+examplegenome = c("MGYG000000042","MGYG000000039", "MGYG000000085")
+# all genomes
+allgenomes <- c(unique(proteomics_data$Genome))
+subgenomes <- head(allgenomes, 50)
+
+# Example: Split into batches of 100
+batch_size <- 10
+batches <- split(subgenomes, ceiling(seq_along(subgenomes) / batch_size))
+
+# Create an empty list to store results
+all_results <- list()
+
+# Loop through each batch
+for (i in seq_along(batches)) {
+ cat("Processing batch", i, "of", length(batches), "\n")
+ try({
+ genome_result <- doQuery(
+ mg,
+ type = "genomes",
+ accession = batches[[i]],
+ max.hits = batch_size
+ )
+ all_results[[i]] <- result
+ }, silent = TRUE)
+}
+
+
+# Retrieve the genomes
+genomes <- doQuery(
+    mg,
+    type = "genomes",
+    accession = allgenomes,
+    max.hits = 1)
+
+
+
+
+
+# Loop through each batch
+for (i in seq_along(batches)) {
+ cat("Processing batch", i, "of", length(batches), "\n")
+ try({
+ ko_result <- doQuery(
+ mg,
+ type = "annotations/kegg-modules",
+ accession = batches[[i]],
+ max.hits = batch_size
+ )
+ all_results[[i]] <- result
+ }, silent = TRUE)
+}
+
+
+# Retrieve the KOs
+kos <- doQuery(
+    mg,
+    type = "annotations/kegg-orthologs",
+    accession = examplegenome,
+    max.hits = 10)
+
+
+
+
+# try getting protein IDs
+allproteins <- c(unique(proteomics_data$Genome_protein))
+protein_id <- head(allproteins, 10)
+
+
+# Function to get KO annotations for a single protein
+get_protein_kos <- function(protein_id) {
+
+url <- paste0("https://www.ebi.ac.uk/metagenomics/genome-catalogues/human-gut-v2-0-2", protein_id)
+ response <- GET(url)
+ 
+ if (status_code(response) == 200) {
+ content <- content(response, as = "parsed", simplifyVector = TRUE)
+ 
+ # Extract KO terms if available
+ ko_terms <- content$attributes$kegg_orthologs
+ genome <- content$relationships$genome$data$id
+ 
+ if (!is.null(ko_terms)) {
+ return(data.frame(
+ protein_id = protein_id,
+ genome = genome,
+ KO = ko_terms,
+ stringsAsFactors = FALSE
+ ))
+ }
+ }
+ 
+ return(data.frame(
+ protein_id = protein_id,
+ genome = NA,
+ KO = NA,
+ stringsAsFactors = FALSE
+ ))
+ }
+
+# Query all proteins and combine results
+results <- map_dfr(protein_id, get_protein_kos)
+
+# View the result
+View(results)
+
+
+
+```
+
+# Try one more KEGG thing
+pulling the master list directly from the internet : https://rest.kegg.jp/link/pathway/ko
+```{r}
+#tables of interest: mapping_data, peptide_table, and protein_ko_table
+
+##this is actually the fastest way to do this - pulling the master list and formatting
+mapping_data <- read.delim("C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/ko_master_list.txt", header = FALSE)
+colnames(mapping_data) <- c("KO", "Pathway")
+mapping_data$KO <- sub("ko:", "", mapping_data$KO)
+mapping_data$Pathway <- sub("path:", "", mapping_data$Pathway)
+
+
+#more formatting to separate kegg orthologs and
+pathway_key <- mapping_data[grepl("map", mapping_data$Pathway, ignore.case = TRUE), ]
+ko_key <- mapping_data[grepl("ko", mapping_data$Pathway, ignore.case = TRUE), ]
+
+kegg_key <- merge.data.frame(ko_key, pathway_key, by = "KO")
+
+kegg_key <- kegg_key %>%
+  rename(
+  KO.functional.ortholog = Pathway.x,
+  KEGG.pathway.map = Pathway.y
+)
+
+#Set up carbohydrate KO information
+carbohydrate_pathways <- c("map00010", "map00020", "map00030", "map00040", "map00051", "map00052", "map00053", "map00500", "map00620", "map00630", "map00640", "map00650", "map00660", "map00562")
+
+# Filter mapping_df for rows where Pathway is in carbohydrate_pathways and pull the KO column
+carbohydrate_kos <- mapping_data %>%
+filter(Pathway %in% carbohydrate_pathways) %>%
+pull(KO)
+
+# Filter protein_ko_table for rows where KO is in carbohydrate_kos and pull the protein column
+carbohydrate_proteins <- protein_ko_table %>%
+filter(KO %in% carbohydrate_kos) %>%
+pull(Protein)
+
+# Create Carbohydrate count dataframe
+
+carbohydrate_df <- peptide_table %>%
+filter(Protein %in% carbohydrate_proteins)
+
+# Add Carbohydrate as Metabolism Designation
+carbohydrate_df <- carbohydrate_df %>%
+mutate(Metabolism = "Carbohydrate")
+
+
+# Convert columns 3 to 27 to numeric (safely)
+numeric_carbohydrate <- carbohydrate_df[ , 3:26] %>%
+mutate(across(everything(), ~ as.numeric(as.character(.))))
+
+# Now compute the column sums and create the new dataframe
+carbohydrate_sums <- data.frame(t(colSums(numeric_carbohydrate, na.rm = TRUE)))
+rownames(carbohydrate_sums) <- "Carbohydrate"
+
+
+
+
+
+aa_pathways <- c("map00250", "map00260", "map00270", "map00280", "map00290", "map00300", "map 00310", "map00220", "map00330", "map00340", "map00350", "map00360", "map00380", "map00400")
+
+
+# Filter mapping_df for rows where Pathway is in aa_pathways and pull the KO column
+aa_kos <- mapping_data %>%
+filter(Pathway %in% aa_pathways) %>%
+pull(KO)
+
+# Filter protein_ko_table for rows where KO is in aa_kos and pull the protein column
+aa_proteins <- protein_ko_table %>%
+filter(KO %in% aa_kos) %>%
+pull(Protein)
+
+# Create AA count df
+aa_df <- peptide_table %>%
+filter(Protein %in% aa_proteins)
+
+# Add Amino Acid as Metabolism Designation
+aa_df <- aa_df %>%
+mutate(Metabolism = "Amino Acid")
+
+# Convert columns 3 to 26 to numeric (safely)
+numeric_aa <- aa_df[ , 3:26] %>%
+mutate(across(everything(), ~ as.numeric(as.character(.))))
+
+# Now compute the column sums and create the new dataframe
+aa_sums <- data.frame(t(colSums(numeric_aa, na.rm = TRUE)))
+rownames(aa_sums) <- "Amino Acid"
+
+
+#Combine dataframes
+merged_sums <- rbind(aa_sums, carbohydrate_sums)
+merged_sums <- as.matrix(merged_sums)
+
+```
+
+## Create the Phyloseq Object
+```{r}
+# Create Phyloseq object
+otu <- otu_table(otu_table, taxa_are_rows = TRUE)  # Set to TRUE if rows are features
+tax <- tax_table(as.matrix(tax_table))  # Taxonomy table should be a matrix
+samples <- sample_data(sam_table)  # Sample metadata
+
+# Create the Phyloseq object
+ps <- phyloseq(otu, tax, samples)
+
+# fill in taxonomic information
+ps <- ps %>% tax_fix()
+
+#Save it for later
+saveRDS(ps, file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/ps_proteomics.rds")
+
+# Subset samples with "Inulin" in the Substrate column
+ps_inulin <- ps_filter(ps, Labelled.Substrate == "Inulin")
+
+```
+
+## Initial Visualization
+```{r}
+# just phylum level for all samples
+bar_all_phylum <- plot_bar(ps, fill="Phylum") +
+   geom_bar(stat = "identity", position = "stack", color = NA)
+  # remove border lines
+ggsave("bar_all_phylum.svg", path = path, plot = bar_all_phylum)
+# phylum level for aggregated Vessels
+bar_vessel_phylum <- plot_bar(ps, x = "Vessel", fill = "Phylum") +
+   geom_bar(stat = "identity", position = "stack", color = NA)  # remove border lines
+ggsave("bar_vessel_phylum.svg", path= path, plot = bar_vessel_phylum)
+# just class level for all samples
+bar_all_class <- plot_bar(ps, fill="Class") +
+   geom_bar(stat = "identity", position = "stack", color = NA)  # remove border lines
+ggsave("bar_all_class.svg", path = path, plot = bar_all_class)
+# class level for aggregated Vessels
+bar_vessel_class <- plot_bar(ps, x = "Vessel", fill = "Class") +
+   geom_bar(stat = "identity", position = "stack", color = NA)  # remove border lines
+ggsave("bar_vessel_class.svg", path = path, plot = bar_vessel_class)
+```
+
+## Create more refined bar plots
+```{r}
+# Create a named vector for the labels
+timepoint_labels <- c("0" = "Before Inulin", "24" = "After Inulin")
+
+#plot the bar plot with diet and timepoint as dividers at phylum level
+bar_inulin_phylum <- plot_bar(ps_inulin, x = "Vessel", fill="Phylum") +
+   geom_bar(stat = "identity", position = "stack", color = NA) +
+   facet_grid(rows = vars(Diet), cols = vars(Timepoint), 
+             labeller = labeller(Timepoint = as_labeller(timepoint_labels))) +
+  theme_minimal() +
+  theme(strip.text = element_text(size = 16))
+
+ggsave("bar_inulin_phylum.png", path = path, plot = bar_inulin_phylum, width = 10, height = 6)
+
+#plot the bar plot with diet and timepoint as dividers at genus level
+bar_inulin_genus <- ps_filter(ps_inulin) %>%
+   plot_bar(x = "Vessel", fill="Genus") +
+   geom_bar(stat = "identity", position = "stack", color = NA) +
+   facet_grid(rows = vars(Diet), cols = vars(Timepoint), 
+             labeller = labeller(Timepoint = as_labeller(timepoint_labels))) +
+  theme_minimal() +
+  theme(strip.text = element_text(size = 16))
+
+ps %>%
+  ps_filter(Labelled.Substrate == "Inulin") %>%
+   comp_barplot(tax_level="Genus", n_taxa = 8, label = "Vessel")
+
+
+ps %>%
+  ps_filter(Labelled.Substrate == "Inulin") %>% # only include Inulin Samples
+  comp_barplot(
+    tax_level = "Genus", n_taxa = 10,
+    bar_outline_colour = NA, facet_by = c("Vessel", "Diet"),
+    label = "Timepoint"
+  )
+
+ggsave("bar_inulin_genus.png", path = path, plot = bar_inulin_genus, width = 10, height = 6)
+
+# plot with diet and vessel as dividers
+bar_inulin_timepoint_phylum <- plot_bar(ps_inulin, x = "Relative.Time", fill="Phylum") +
+   geom_bar(stat = "identity", position = "stack", color = NA) +
+   facet_grid(rows = vars(Diet), cols = vars(Vessel)) +
+  theme_minimal() +
+  scale_x_discrete(limits = c("Before", "After")) +
+  theme(strip.text = element_text(size = 14)) +
+  labs(x = "Treatment Timepoint",
+        y = "Relative Abundance")
+ggsave("bar_inulin_timepoint_phylum.png", path = path, plot = bar_inulin_timepoint_phylum, width = 10, height = 6)
+```
+# Explore some Ordinations
+```{r}
+# for interactive ordinations
+##ord_explore(ps)
+
+# Bray-Curtis PCA
+ps %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "auto"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Vessel", alpha = 0.5,
+  size = 3
+ ) + 
+ scale_shape_girafe_filled()
+
+# Jaccard PCA
+ps %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "jaccard") %>%
+ ord_calc(
+  method = "auto"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Vessel", alpha = 0.5,
+  size = 3
+ ) + 
+ scale_shape_girafe_filled()
+
+# Bray Curtis PCoA with paths at species level
+p <- ps %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Labelled.Substrate", alpha = 0.5,
+  size = 3
+ ) + 
+ scale_color_manual(values = diet_colors) +
+ scale_fill_manual(values = diet_colors) +
+ scale_shape_girafe_filled()
+
+ add_paths(p,
+  id_var = "Vessel_num", 
+  id_values = c("AC1", "DC1", "TC1", "AC2", "TC2", "DC2"),
+  mapping = ggplot2::aes(colour = Diet)
+ )
+ 
+ # Jaccard PCoA with paths at species level
+p <- ps %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "jaccard") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Labelled.Substrate", alpha = 0.5,
+  size = 3
+ ) + 
+ scale_color_manual(values = diet_colors) +
+ scale_fill_manual(values = diet_colors) +
+ scale_shape_girafe_filled()
+
+ add_paths(p,
+  id_var = "Vessel_num", 
+  id_values = c("AC1", "DC1", "TC1", "AC2", "TC2", "DC2"),
+  mapping = ggplot2::aes(colour = Diet)
+ )
+
+ #Jaccard PCoA with ellipses colored by diet
+ ps %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "jaccard") %>%
+ ord_calc(
+  method = "auto"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Vessel", alpha = 0.5,
+  size = 3
+ ) +
+ scale_color_manual(values = diet_colors) +
+ scale_fill_manual(values = diet_colors) +
+ scale_shape_girafe_filled() +
+ ggplot2::stat_ellipse(
+  ggplot2::aes(colour = Diet)
+ )
+
+```
