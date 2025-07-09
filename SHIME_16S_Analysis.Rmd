@@ -180,6 +180,16 @@ taxa_redo_again <- assignTaxonomy(seqtab.nochim_redo_again, "C:/Users/emile/OneD
 taxa_redo_again <- addSpecies(taxa_redo_again, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/GTDB_bac120_arc122_ssu_r202_Species.fa.gz")
 ```
 
+# Generate the sample dataframe
+```{r}
+samdf <- read.csv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Genomics/sample_metadata.csv")
+
+
+# Set SampleIDs as rownames
+rownames(samdf) <- samdf[[1]] 
+samdf <- samdf[, -1]
+```
+
 ##Create the Phyloseq object
 ```{r phyloseq}
 #phyloseq
@@ -218,6 +228,8 @@ ps_redo_again <- ps_redo_again %>%
   microViz::tax_fix(suffix_rank = "current", anon_unique = T, unknown = NA)
 
 View(ps_redo_again@tax_table)
+
+saveRDS(ps_redo_again, file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Shime_Project/ps_final.rds")
 ```
 
 ##Comparison with the Proteomics Database
@@ -307,4 +319,284 @@ genomic_taxa %>%
     Zero_To_Genus = sum(`To Genus` == 0),
     Zero_Exact_Match = sum(`Exact Match` == 0)
   )
+```
+
+# Statistical testing
+```{r}
+# Set up
+#calculate alpha diversity metrics
+sam_data <- as.data.frame(ps_redo_again %>%
+ ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+ ps_calc_richness(rank = "Genus", index = "observed") %>%
+ samdat_tbl())
+
+sam_data <- column_to_rownames(sam_data, var = colnames(sam_data)[1])
+```
+## Control Period
+Are the communities in both replicates similar during the control period?
+```{r}
+# Alpha Diversity
+## t test for luminal AC
+AC_control_data <- sam_data %>%
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("AC1",    "AC2") & Fraction == "L")
+
+AC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, AC_control_data) %>%
+     print()
+
+## t test for luminal TC
+TC_control_data <- sam_data %>%
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("TC1",    "TC2") & Fraction == "L")
+
+TC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, TC_control_data) %>%
+     print()
+## t test for luminal DC
+DC_control_data <- sam_data %>%
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("DC1",    "DC2") & Fraction == "L")
+
+DC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, DC_control_data) %>%
+     print()
+
+## Boxplot for luminal Shannon Diversity
+shannon_luminal_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period == "Stabilization", Fraction == "L") %>%
+     ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Replicate), outlier.shape = NA) +
+     geom_jitter(aes(color = Replicate), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "Shannon Diversity", title = "Luminal Shannon Diversity")
+shannon_luminal_box
+
+## t test for mucosal AC
+AC_control_data <- sam_data %>%
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("AC1",    "AC2") & Fraction == "M")
+
+AC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, AC_control_data) %>%
+     print()
+
+## t test for mucosal TC
+TC_control_data <- sam_data %>%
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("TC1",    "TC2") & Fraction == "M")
+
+TC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, TC_control_data) %>%
+     print()
+## t test for mucosal DC
+DC_control_data <- sam_data %>%
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("DC1",    "DC2") & Fraction == "M")
+
+DC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, DC_control_data) %>%
+     print()
+
+## Boxplot for mucosal Shannon Diversity
+shannon_luminal_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period == "Stabilization", Fraction == "M") %>%
+     ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Replicate), outlier.shape = NA) +
+     geom_jitter(aes(color = Replicate), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "Shannon Diversity", title = "Mucosal Shannon Diversity")
+shannon_luminal_box
+
+# Beta Diversity
+## Luminal
+pcoa_control_luminal <- ps_redo_again %>%
+ ps_filter(Treatment.Period == "Stabilization" & Fraction == "L") %>%
+ tax_agg(rank = "Species") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(method = "PCoA") %>%
+ ord_plot(alpha = 0.6, size = 2, color = "Colon.Vessel") +
+ theme_classic(12) +
+ coord_fixed(0.7) +
+ theme_bw() +
+ labs(title = "Control Luminal Beta Diversity") +
+ stat_ellipse(aes(color = Colon.Segment))
+pcoa_control_luminal
+
+beta_control_luminal <- ps_redo_again %>%
+   ps_filter(Treatment.Period == "Stabilization" & Fraction == "L") %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate"), n_perms = 999, seed = 123) %>%
+   perm_get()
+
+## Mucosal
+pcoa_control_mucosal <- ps_redo_again %>%
+ ps_filter(Treatment.Period == "Stabilization" & Fraction == "M") %>%
+ tax_agg(rank = "Species") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(method = "PCoA") %>%
+ ord_plot(alpha = 0.6, size = 2, color = "Colon.Vessel") +
+ theme_classic(12) +
+ coord_fixed(0.7) +
+ theme_bw() +
+ labs(title = "Control Mucosal Beta Diversity") +
+ stat_ellipse(aes(color = Colon.Segment))
+pcoa_control_mucosal
+
+beta_control_mucosal <- ps_redo_again %>%
+   ps_filter(Treatment.Period == "Stabilization" & Fraction == "M") %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate"), n_perms = 999, seed = 123) %>%
+   perm_get()
+```
+
+## Diet Change
+Does diet induce a significant shift in the communities?
+```{r}
+# Alpha Diversity
+## t test for luminal AC1
+AC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC1" & Fraction == "L")
+
+AC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+
+## t test for luminal TC1
+TC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC1" & Fraction == "L")
+
+TC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+
+## t test for luminal DC1
+DC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC1" & Fraction == "L")
+
+DC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+## t test for luminal AC2
+AC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC2" & Fraction == "L")
+
+AC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+
+## t test for luminal TC2
+TC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC2" & Fraction == "L")
+
+TC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+
+## t test for luminal DC2
+DC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC2" & Fraction == "L")
+
+DC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
+
+## Boxplot for luminal Shannon Diversity
+shannon_luminal_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "L") %>%
+     ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
+     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "Shannon Diversity", title = "Luminal Shannon Diversity")
+shannon_luminal_box
+
+## t test for mucosal AC1
+AC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC1" & Fraction == "M")
+
+AC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+
+## t test for mucosal TC1
+TC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC1" & Fraction == "M")
+
+TC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+
+## t test for mucosal DC1
+DC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC1" & Fraction == "M")
+
+DC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+## t test for mucosal AC2
+AC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC2" & Fraction == "M")
+
+AC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+
+## t test for mucosal TC2
+TC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC2" & Fraction == "M")
+
+TC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+
+## t test for mucosal DC2
+DC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC2" & Fraction == "M")
+
+DC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
+
+## Boxplot for mucosal Shannon Diversity
+shannon_mucosal_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "M") %>%
+     ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
+     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "Shannon Diversity", title = "Mucosal Shannon Diversity")
+shannon_mucosal_box
+
+# Beta Diversity
+## Luminal
+pcoa_diet_luminal <- ps_redo_again %>%
+ ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "L") %>%
+ tax_agg(rank = "Species") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(method = "PCoA") %>%
+ ord_plot(alpha = 0.6, size = 2, color = "Treatment.Period") +
+ theme_classic(12) +
+ coord_fixed(0.7) +
+ theme_bw() +
+ labs(title = "Diet Luminal Beta Diversity") +
+ stat_ellipse(aes(color = Colon.Segment))
+pcoa_diet_luminal
+
+beta_diet_luminal <- ps_redo_again %>%
+   ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "L") %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period", interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")), n_perms = 999, seed = 123) %>%
+   perm_get()
+beta_diet_luminal
+  
+
+## Mucosal
+pcoa_diet_mucosal <- ps_redo_again %>%
+ ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "M") %>%
+ tax_agg(rank = "Species") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(method = "PCoA") %>%
+ ord_plot(alpha = 0.6, size = 2, color = "Treatment.Period", shape = "Colon.Segment") +
+ theme_classic(12) +
+ coord_fixed(0.7) +
+ theme_bw() +
+ labs(title = "Diet Mucosal Beta Diversity") +
+ stat_ellipse(aes(color = Colon.Segment))
+pcoa_diet_mucosal
+
+beta_diet_mucosal <- ps_redo_again %>%
+   ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "M") %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period", interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")), n_perms = 999, seed = 123) %>%
+   perm_get()
+
 ```

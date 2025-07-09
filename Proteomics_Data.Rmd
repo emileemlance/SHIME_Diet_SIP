@@ -698,3 +698,149 @@ p <- ps %>%
  )
 
 ```
+
+
+```{r}
+rawrr::installRawrrExe()
+
+
+rawfile <- "C:/Users/emile/Downloads/PanC_20250701_01_DDA_01.raw"
+rawrr::readChromatogram(rawfile = rawfile, type = "tic") |>
+    plot()
+
+rawfile <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Raw_Proteomics_20250701/PanC_20250701_01_DDA_14.raw"
+rawrr::readChromatogram(rawfile = rawfile, type = "tic") |>
+    plot()
+
+
+# Load required library
+library(rawrr)
+
+# Define input folder
+input_folder <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Raw_Proteomics_20250701"
+raw_files <- list.files(path = input_folder, pattern = "\\.raw$", full.names = TRUE)
+
+# Initialize global max
+global_max <- 0
+
+# First pass: find global max intensity safely
+for (rawfile in raw_files) {
+  message("Reading: ", rawfile)
+  chrom <- tryCatch(
+    rawrr::readChromatogram(rawfile = rawfile, type = "tic"),
+    error = function(e) {
+      message("  Failed to read chromatogram: ", e$message)
+      return(NULL)
+    }
+  )
+  
+  if (!is.null(chrom) && !is.null(chrom$intensities) && length(chrom$intensities) > 0) {
+    max_intensity <- max(chrom$intensities, na.rm = TRUE)
+    if (is.finite(max_intensity) && max_intensity > global_max) {
+      global_max <- max_intensity
+    }
+  } else {
+    message("  No valid intensity data found.")
+  }
+}
+
+message("Global max intensity: ", global_max)
+
+# Define output folder
+output_folder <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/Proteomics"
+dir.create(output_folder, showWarnings = FALSE, recursive = TRUE)
+
+# Second pass: plot with fixed y-axis
+for (rawfile in raw_files) {
+  chrom <- tryCatch(
+    rawrr::readChromatogram(rawfile = rawfile, type = "tic"),
+    error = function(e) {
+      message("Skipping ", rawfile, ": ", e$message)
+      return(NULL)
+    }
+  )
+  
+  if (!is.null(chrom) && !is.null(chrom$intensities) && length(chrom$intensities) > 0) {
+    base_name <- tools::file_path_sans_ext(basename(rawfile))
+    pdf_path <- file.path(output_folder, paste0(base_name, ".pdf"))
+    
+    pdf(file = pdf_path, width = 6, height = 4)
+    plot(chrom, ylim = c(0, 1E9))
+    dev.off()
+  } else {
+    message("Skipping plot for ", rawfile, ": no valid data.")
+  }
+}
+
+
+
+
+#code from Ryan
+setwd("C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Raw_Proteomics_20250701")
+path <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Raw_Proteomics_20250701"
+list.files()
+raw_files <- sort(list.files(path, pattern=".raw", full.names = TRUE))
+sample.names <- paste0(sapply(strsplit(basename(raw_files), ".raw"), `[`, 1))
+sample.names
+
+#single file example code
+##rawfile <- "~/Downloads/PanC_20250701_01_DDA_36.raw"
+##chromat <- rawrr::readChromatogram(rawfile = "~/Downloads/PanC_20250701_01_DDA_36.raw", type = "tic")
+##plot(chromat, ylim = c(0,1e9))
+
+#R loop
+for (f in raw_files) {
+  chromat <- rawrr::readChromatogram(rawfile = f, type = "tic")
+  pdf(file = paste0(f, "_tic.pdf"))
+    plot(chromat$times, chromat$intensities, type = "l", ylim = c(0,1E9))
+  dev.off()
+}
+
+# modify it
+# Set input and output directories
+input_dir <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Raw_Proteomics_20250701"
+output_dir <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/Proteomics/Output_Chromatograms"
+
+# Create output directory if it doesn't exist
+if (!dir.exists(output_dir)) {
+  dir.create(output_dir, recursive = TRUE)
+}
+
+# List and sort raw files
+raw_files <- sort(list.files(input_dir, pattern = "\\.raw$", full.names = TRUE))
+sample.names <- sub("\\.raw$", "", basename(raw_files))
+
+# Loop through each raw file and save chromatogram plot to output folder
+for (f in raw_files) {
+  chromat <- rawrr::readChromatogram(rawfile = f, type = "tic")
+  
+  # Construct output file path
+  output_file <- file.path(output_dir, paste0(basename(f), "_tic.pdf"))
+  
+  # Save plot
+  pdf(file = output_file, width = 6, height = 4)
+  plot(chromat$times, chromat$intensities, type = "l", ylim = c(0, 1e9),
+       main = basename(f), xlab = "Time", ylab = "Intensity")
+  dev.off()
+}
+
+
+# Ensure both vectors are numeric
+times <- as.numeric(chromat$times)
+intensities <- as.numeric(chromat$intensities)
+
+# Remove any NA values (optional but recommended)
+valid_idx <- which(!is.na(times) & !is.na(intensities))
+times <- times[valid_idx]
+intensities <- intensities[valid_idx]
+
+# Calculate AUC using trapezoidal rule
+auc <- sum(diff(times) * (head(intensities, -1) + tail(intensities, -1)) / 2)
+
+# Print AUC
+print(paste("Area Under the Curve (AUC):", auc))
+
+
+
+
+```
