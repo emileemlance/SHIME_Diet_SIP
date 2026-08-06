@@ -1,0 +1,1946 @@
+---
+title: "SHIME_Proteomics_Analysis"
+output: pdf_document
+date: "2026-02-04"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+# Load Necessary Items
+## Load Libraries
+```{r load packages, echo = FALSE}
+library(dplyr) # required for dataframe manipulation
+library(tidyverse) # maybe needed for one function (map_dfr)
+library(httr) # same as above
+library(tidyr)
+library(readr) # importing files
+library(phyloseq) # phyloseq
+library(ggplot2)
+library(microViz)
+library(purrr)
+library(vegan)
+library(rlang)
+library(gt)
+library(gtExtras)
+library(RColorBrewer)
+library(broom)
+library(vioplot)
+library(ComplexHeatmap)
+library(circlize)
+library(cowplot)
+library(scales)
+
+path <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures"
+```
+
+## Function Set-up
+```{r}
+# Pull genome IDs from a single Protein ID in the Protein column
+extract_genome <- function(x) str_extract(x, "^[^_]+")
+
+# Pull a list of genomes from the Proteins in the protein column
+extract_genomes <- function(x) {
+  if (is.null(x) || is.na(x) || x == "") return(character(0))
+  
+  x %>%
+    str_split(",\\s*") %>%
+    unlist() %>%
+    str_extract("^[^_]+") %>%
+    discard(is.na) %>%
+    unique()
+}
+
+# Non-parametric Permutation Test for Labeled PSM significance determination
+# for one comparison
+perm_test <- function(x0, xT, n_perm = 10000) {
+  observed <- mean(xT) - mean(x0)
+
+  pooled <- c(x0, xT)
+  n0 <- length(x0)
+
+  perm_stats <- replicate(n_perm, {
+    idx <- sample(seq_along(pooled))
+    mean(pooled[idx[(n0+1):length(pooled)]]) -
+      mean(pooled[idx[1:n0]])
+  })
+
+  p_value <- mean(perm_stats >= observed)
+  tibble(observed = observed, p_value = p_value)
+}
+
+# scale up for a dataframe
+run_perm_tests <- function(df, n_perm = 10000) {
+  df %>%
+    group_by(Vessel, Fraction, Timepoint) %>%
+    summarize(values = list(Labeled_PSMs), .groups = "drop") %>%
+    tidyr::pivot_wider(
+      names_from = Timepoint,
+      values_from = values
+    ) %>%
+    rowwise() %>%
+    mutate(
+      result = list(perm_test(`0`, c(`8`, `16`,`24`), n_perm = n_perm))
+    ) %>%
+    tidyr::unnest(result)
+}
+
+
+# Significant Taxa Determination
+hypergeom_test <- function(genus_summary) {
+  
+  # Total labeled and unlabeled in the entire dataset
+  L <- sum(genus_summary$Labeled)
+  U <- sum(genus_summary$Unlabeled)
+  
+  genus_summary %>%
+    mutate(
+      p_value = phyper(Labeled - 1, 
+                       m = L, 
+                       n = U, 
+                       k = Total,
+                       lower.tail = FALSE)
+    )
+}
+```
+
+## Theme Set-Up
+```{r}
+# Plot Theme
+standard_plot_theme <- theme_bw(base_size = 12) +
+  theme(
+    plot.margin = margin(10, 10, 10, 10),   # top, right, bottom, left
+    panel.spacing = unit(0.2, "cm"),
+    axis.text = element_text(size = 10),
+    axis.title = element_text(size = 11),
+    #legend.position = "none",               # optional, but stabilizes layout
+    strip.text = element_text(size = 11),
+    strip.background = element_rect(fill = "white")
+  )
+```
+## Load Files
+```{r}
+# Ion Files
+ion_data_250226 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_ion_250226.tsv")
+ion_data_250701 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_ion_250701.tsv")
+
+# Peptide Files
+peptide_data_250226 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_peptide_250226.tsv")
+peptide_data_250701 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_peptide_250701.tsv")
+
+# Protein Files
+protein_data_250226 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_protein_250226.tsv")
+protein_data_250701 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/combined_protein_250701.tsv")
+
+# Labelling Files
+labelled_data_250226 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/SIP_filtered_psms_250226.tsv")
+labelled_data_250701 <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/SIP_filtered_psms_250701.tsv")
+labelled_data_glucose <- read_tsv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/Gut_simulator_luminal_contents/PSMnoPCTglucose16and22/SIP_filtered_psms.tsv")
+
+# Taxonomy
+taxonomy <- read.delim("C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/genomes-all_metadata (4).tsv", header=TRUE)
+
+# Metadata
+sam_table <- read.csv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Proteomics/sample_metadata.csv")
+```
+
+# Formatting
+## Format the Taxonomy File - create "tax_table"
+```{r}
+tax_table <- taxonomy
+# Remove Unnecessary Columns
+tax_table <- tax_table[ ,-c(2:14,16:20)]
+# Split Organims information
+tax_table <- tax_table %>%
+  separate(Lineage, into = c("Domain", "Phylum", "Class", "Order", "Family", "Genus", "Species"), sep = ";") %>%
+  mutate(
+    Domain = sub("d__", "", Domain),
+    Phylum = sub("p__", "", Phylum),
+    Class = sub("c__", "", Class),
+    Order = sub("o__", "", Order),
+    Family = sub("f__", "", Family),
+    Genus = sub("g__", "", Genus),
+    Species = sub("s__", "", Species)
+  )
+
+rownames(tax_table) <- tax_table[,1]
+tax_table <- tax_table[ ,-1]
+
+
+# Remove genus from the species column
+tax_table <- tax_table %>%
+ mutate(Species = ifelse(
+ str_starts(Species, paste0(Genus, " ")),
+ str_remove(Species, paste0("^", Genus, " ")),
+ Species
+ ))
+
+# Pull Genome and Genus Information
+tax_genome_genus <- tax_table %>%
+  rownames_to_column(var = "Genome") %>%
+  dplyr::select(Genome, Genus) %>%
+  distinct()
+
+# Format for phyloseq
+tax <- as.matrix(tax_table)
+tax <- tax_table(tax)
+
+# Fill in missing taxonomic information
+tax <- tax_fix(tax)
+```
+## Format the Metadata Table - create "sam_table"
+```{r}
+rownames(sam_table) <- sam_table[, 1] 
+sam_table$Vessel_num <- sam_table$Vessel
+sam_table$Vessel <- substr(sam_table$Vessel_num, 1, 2)
+sam_table$Relative.Time <- ifelse(sam_table$Timepoint == 0, "Before", "After")
+sam_table$Vessel <- factor(sam_table$Vessel, levels = c("AC", "TC", "DC"))
+sam_table$Vessel_num <- factor(sam_table$Vessel_num, levels = c("AC1", "AC2", "TC1", "TC2", "DC1", "DC2"))
+sam_table <- sam_table %>%
+  mutate(Vessel_Diet = paste(Vessel, "_", ifelse(Diet == "High-Protein", "HP", "HF"), sep = ""))
+sam_table$Vessel_Diet <- factor(sam_table$Vessel_Diet, levels = c("AC_HF", "AC_HP","TC_HF", "TC_HP", "DC_HF", "DC_HP"))
+sam_table$Timepoint <- as.character(sam_table$Timepoint)
+sam_table$Timepoint <- factor(sam_table$Timepoint, levels = c("0", "8", "16", "24"))
+sam_table <- sam_table %>%
+  mutate(
+    Replicate = str_extract(Vessel_num, "\\d+")
+  )
+
+
+sam <- sam_table
+
+sam_table <- sam_table %>%
+  rename(Sample = Sample.Identifier)
+
+# Format for Phyloseq
+sam <- sample_data(sam)
+```
+## Format the 250226 Unlabelled Peptide Files
+```{r}
+#Format the Peptide (unlabelled) data to have columns for peptide sequence, protein, and spectral counts for each sample
+
+# Define the sample pattern for samples 1 to 12
+sample_ids <- sprintf("%02d", 1:12)
+sample_pattern <- paste0("PanC_20250226_04_DDA_", sample_ids)
+
+# Filter columns that match the sample spectral count pattern
+spectral_cols <- grep(
+  paste0("PanC_20250226_04_DDA_(", paste(sprintf("%02d", 1:12), collapse = "|"), ").*Spectral Count"),
+  colnames(peptide_data_250226),
+  value = TRUE
+)
+
+# Pull out columns of interest
+unlabeled_peptides_250226 <- peptide_data_250226 %>%
+  select(`Peptide Sequence`, `Protein`, `Mapped Proteins`, all_of(spectral_cols))
+
+```
+## Format the 250701 Unlabelled Peptide Files
+```{r}
+#Format the Peptide (unlabelled) data to have columns for peptide sequence, mapped proteins, and spectral counts for each sample
+
+# Define the sample pattern for samples 1 to 36
+sample_ids <- sprintf("%02d", 1:36)
+sample_pattern <- paste0("PanC_20250701_01_DDA_", sample_ids)
+
+# Filter columns that match the sample spectral count pattern
+spectral_cols <- grep(
+  paste0("PanC_20250701_01_DDA_(", paste(sprintf("%02d", 1:36), collapse = "|"), ").*Spectral Count"),
+  colnames(peptide_data_250701),
+  value = TRUE
+)
+
+# Pull out columns of interest
+unlabeled_peptides_250701 <- peptide_data_250701 %>%
+  select(`Peptide Sequence`, `Protein`, `Mapped Proteins`, all_of(spectral_cols))
+
+```
+# Create New Dataframes for Various Uses
+## Combine the Unlabeled Peptide files to create "unlabeled_all_peptides"
+```{r}
+# Combine the peptide files
+unlabeled_peptides <- full_join(unlabeled_peptides_250226, unlabeled_peptides_250701)
+
+#Remove non-bacterial peptides
+unlabeled_peptides <- unlabeled_peptides %>%
+  filter(str_starts(Protein, "MGYG"))
+
+# Remove non-bacterial mapped proteins
+unlabeled_peptides <- unlabeled_peptides %>%
+  mutate(
+    `Mapped Proteins` = str_replace_all(
+      `Mapped Proteins`,
+      "sp\\|[^,]*",   # remove sp| followed by any characters until a comma
+      ""
+    ),
+    # clean up leftover commas/spaces
+    `Mapped Proteins` = str_replace_all(`Mapped Proteins`, ",\\s*,", ","),
+    `Mapped Proteins` = str_replace_all(`Mapped Proteins`, "^,\\s*|,\\s*$", ""),
+    `Mapped Proteins` = ifelse(`Mapped Proteins` == "", NA, `Mapped Proteins`)
+  )
+
+# Merge Peptide rows from both batches
+spectral_cols <- grep("Spectral Count$", names(unlabeled_peptides), value = TRUE)
+
+unlabeled_peptides <- unlabeled_peptides %>%
+  group_by(`Peptide Sequence`) %>%
+  summarise(
+    # Keep one Protein
+    Protein = first(Protein),
+
+    # Merge mapped proteins cleanly
+    Mapped_Proteins = {
+      # Collect Protein + Mapped Proteins from all rows
+      all_prots <- c(Protein, `Mapped Proteins`)
+
+      # Split comma-separated entries
+      all_prots <- unlist(str_split(all_prots, ",\\s*"))
+
+      # Remove NA, empty strings
+      all_prots <- all_prots[!is.na(all_prots) & all_prots != ""]
+
+      # Remove the chosen Protein value
+      all_prots <- setdiff(all_prots, Protein)
+
+      # Deduplicate
+      all_prots <- unique(all_prots)
+
+      # If nothing left → NA
+      if (length(all_prots) == 0) {
+        NA_character_
+      } else {
+        paste(all_prots, collapse = ", ")
+      }
+    },
+
+    # Merge spectral counts: keep first numeric value
+    across(all_of(spectral_cols), ~{
+      vals <- na.omit(.x)
+      if (length(vals) == 0) NA_real_ else vals[1]
+    }, .names = "{.col}"),
+  ) %>%
+  ungroup()
+
+unlabeled_all_peptides <- unlabeled_peptides
+```
+
+## Unlabeled Protein Table - create "unlabeled_protein_all_counts"
+```{r}
+# Identify spectral count columns
+spectral_cols <- grep("Spectral Count$", names(merged_unlabeled), value = TRUE)
+
+# Pull necessary columns
+unlabeled_protein_all_counts <- merged_unlabeled %>%
+  select(Protein, all_of(spectral_cols))
+
+# replace NAs with 0s
+unlabeled_protein_all_counts[is.na(unlabeled_protein_all_counts)] <- 0
+# remove Spectral Count from the column names
+unlabeled_protein_all_counts <- unlabeled_protein_all_counts %>%
+  rename_with(~ str_remove(.x, " Spectral Count"))
+# Merge by protein
+unlabeled_protein_all_counts <- unlabeled_protein_all_counts %>%
+  group_by(Protein) %>%
+  summarise(across(where(is.numeric), sum, na.rm = TRUE))
+# make proteins the rownames
+unlabeled_protein_all_counts <- unlabeled_protein_all_counts %>%
+  column_to_rownames("Protein")
+
+```
+## Remove Degenerate peptides - create "unlabeled_nondegenerate_peptides"
+```{r}
+# Identify spectral count columns
+spectral_cols <- grep("Spectral Count$", names(unlabeled_all_peptides), value = TRUE)
+
+# Remove all degenerate peptides
+unlabeled_nondegenerate_peptides <- unlabeled_all_peptides %>%
+  filter(is.na(Mapped_Proteins)) %>%
+  select(-Mapped_Proteins)
+```
+
+## Summarize at the Sample Level - create "unlabeled_sample_summary"
+```{r}
+df <- unlabeled_all_peptides
+
+# Identify sample columns (all columns ending in " Spectral Count")
+sample_cols <- grep(" Spectral Count$", names(df), value = TRUE)
+
+# Convert to long format
+long_df <- df %>%
+  pivot_longer(
+    cols = all_of(sample_cols),
+    names_to = "Sample",
+    values_to = "SpectralCount"
+  ) %>%
+  mutate(
+    Sample = str_remove(Sample, " Spectral Count"),
+    Degeneracy = if_else(is.na(Mapped_Proteins), "NonDegenerate", "Degenerate")
+  ) %>%
+  filter(SpectralCount > 0)
+
+unlabeled_sample_summary <- long_df %>%
+  group_by(Sample) %>%
+  summarise(
+    Unlabeled_NonDegenerate_Peptides = sum(Degeneracy == "NonDegenerate"),
+    Unlabeled_Degenerate_Peptides = sum(Degeneracy == "Degenerate"),
+    Total_Unlabeled_NonDegenerate_Spectral_Count =
+      sum(SpectralCount[Degeneracy == "NonDegenerate"], na.rm = TRUE),
+    Total_Unlabeled_Spectral_Count = sum(SpectralCount)
+  )
+```
+## Unlabeled Genome Table - create "unlabeled_nondegenerate_genome"
+```{r}
+# Identify spectral count columns
+spectral_cols <- grep("Spectral Count$", names(unlabeled_nondegenerate_peptides), value = TRUE)
+
+# Create Genome Column and remove protein column
+unlabeled_nondegenerate_genome <- unlabeled_nondegenerate_peptides %>%
+  mutate(Genome = extract_genome(Protein)) %>%
+  select(Genome, all_of(spectral_cols))
+
+# replace NAs with 0s
+unlabeled_nondegenerate_genome[is.na(unlabeled_nondegenerate_genome)] <- 0
+
+# remove Spectral Count from the column names
+unlabeled_nondegenerate_genome <- unlabeled_nondegenerate_genome %>%
+  rename_with(~ str_remove(.x, " Spectral Count"))
+
+# Merge by genome
+unlabeled_nondegenerate_genome <- unlabeled_nondegenerate_genome %>%
+  group_by(Genome) %>%
+  summarise(across(where(is.numeric), sum, na.rm = TRUE))
+
+# Make genomes the rownames
+unlabeled_nondegenerate_genome <- unlabeled_nondegenerate_genome %>%
+  column_to_rownames("Genome")
+
+# Remove counts not assigned to a genome
+unlabeled_nondegenerate_genome <- unlabeled_nondegenerate_genome[rownames(unlabeled_nondegenerate_genome) != "", ]
+```
+
+## Unlabeled Genus Table - create "unlabeled_nondegenerate_genus"
+```{r}
+# Identify spectral count columns
+spectral_cols <- grep("Spectral Count$", names(unlabeled_nondegenerate_peptides), value = TRUE)
+
+# Create Genome Column and remove protein column
+unlabeled_nondegenerate_genus <- unlabeled_nondegenerate_peptides %>%
+  mutate(Genome = extract_genome(Protein)) %>%
+  select(Genome, all_of(spectral_cols))
+
+# replace NAs with 0s
+unlabeled_nondegenerate_genus[is.na(unlabeled_nondegenerate_genus)] <- 0
+
+# remove Spectral Count from the column names
+unlabeled_nondegenerate_genus <- unlabeled_nondegenerate_genus %>%
+  rename_with(~ str_remove(.x, " Spectral Count"))
+
+# Pull Genome and Genus Information
+tax_genome_genus <- tax_table %>%
+  rownames_to_column(var = "Genome") %>%
+  dplyr::select(Genome, Genus) %>%
+  distinct()
+
+# Add Genus information to nondegenerate genome counts
+unlabeled_nondegenerate_genus <- unlabeled_nondegenerate_genus %>%
+  left_join(tax_genome_genus, by = "Genome")
+
+# Merge by genus
+unlabeled_nondegenerate_genus <- unlabeled_nondegenerate_genus %>%
+  group_by(Genus) %>%
+  summarise(across(where(is.numeric), sum, na.rm = TRUE))
+
+# Make genus the rownames
+unlabeled_nondegenerate_genus <- unlabeled_nondegenerate_genus %>%
+  column_to_rownames("Genus")
+
+# Remove counts not assigned to a genus
+unlabeled_nondegenerate_genus <- unlabeled_nondegenerate_genus[rownames(unlabeled_nondegenerate_genus) != "", ]
+```
+
+## Format the Labeled Data - create "labeled_data_all"
+```{r}
+# Ensure the column names match
+setdiff(names(labelled_data_250226), names(labelled_data_250701))
+
+# Change mismatch names
+labelled_data_250701 <- labelled_data_250701 %>%
+  rename("isotopicPeakNumbers" = "istopicPeakNumbers")
+
+# Merge the Labelled Data from both batches into a single file
+labeled_data_all <- rbind(labelled_data_250226, labelled_data_250701)
+labeled_data_all <- labeled_data_all%>%
+  mutate(Proteins = str_extract(Proteins, "(?<=\\{).+?(?=\\})"))
+ # remove curly brackets
+labeled_data_all <- labeled_data_all %>%
+  mutate(Peptide = str_extract(Peptide, "(?<=\\[).+?(?=\\])"))
+ # keep the sequence in the brackets
+
+# Remove Decoy Reads
+labeled_data_all <- labeled_data_all %>%
+  filter(
+  !str_detect(Proteins, pattern = "Decoy")
+)
+
+labeled_data_all <- labeled_data_all %>%
+  rename(Sample = SampleName)
+```
+
+## Summarize at Peptide Level - create "labeled_all_peptides"
+```{r}
+# Count the number of PSMIds assigned to each peptide for each sample
+labeled_all_peptides <- labeled_data_all %>%
+  count(Peptide, Sample, name = "Spectral Count") %>%
+  pivot_wider(
+    names_from = Sample,
+    values_from = `Spectral Count`,
+    values_fill = 0
+  )
+
+# Generate a protein assignment table
+labeled_peptide_proteins <- labeled_data_all %>%
+  group_by(Peptide) %>%
+  summarise(
+    Proteins = paste(unique(Proteins), collapse = ", "),
+    .groups = "drop"
+  )
+
+# Add proteins to the peptide table
+labeled_all_peptides <- labeled_all_peptides %>%
+  left_join(labeled_peptide_proteins, by = "Peptide") %>%
+  relocate(Proteins, .after = Peptide)
+
+# Re-order the columns to be in the same order as the unlabeled data
+shared <- intersect(colnames(unlabeled_nondegenerate_genus), colnames(labeled_all_peptides))
+
+# create a lookup for the desired order
+order_lookup <- match(shared, colnames(unlabeled_nondegenerate_genus))
+
+# reorder columns: shared columns sorted, others untouched
+labeled_all_peptides <- labeled_all_peptides[, order(c(
+  ifelse(colnames(labeled_all_peptides) %in% shared, order_lookup[match(colnames(labeled_all_peptides), shared)], Inf)
+))]
+
+cols_to_move <- c("Peptide", "Proteins")
+
+labeled_all_peptides <- labeled_all_peptides[, c(cols_to_move, setdiff(colnames(labeled_all_peptides), cols_to_move))]
+```
+
+## Remove Degenerate Peptides - create "labeled_nondegenerate_peptides"
+```{r}
+# remove degenerate peptides
+labeled_nondegenerate_peptides <- labeled_all_peptides %>%
+  mutate(
+    n_proteins = str_count(Proteins, ",") + 1
+  ) %>%
+  filter(n_proteins == 1) %>%
+  select(-n_proteins)
+```
+
+## Labeled Genome Table - create "labeled_nondegenerate_genome"
+```{r}
+# Identify spectral count columns
+spectral_cols <- grep("PanC", names(labeled_nondegenerate_peptides), value = TRUE)
+
+# Create Genome column and remove Protein column
+labeled_nondegenerate_genome <- labeled_nondegenerate_peptides %>%
+  mutate(Genome = extract_genome(Proteins)) %>%
+  select(Genome, all_of(spectral_cols))
+
+# replace NAs with 0s
+labeled_nondegenerate_genome[is.na(labeled_nondegenerate_genome)] <- 0
+
+# remove Spectral Count from the column names
+labeled_nondegenerate_genome <- labeled_nondegenerate_genome %>%
+  rename_with(~ str_remove(.x, " Spectral Count"))
+
+# Merge by genome
+labeled_nondegenerate_genome <- labeled_nondegenerate_genome %>%
+  group_by(Genome) %>%
+  summarise(across(where(is.numeric), sum, na.rm = TRUE))
+
+# Make genomes the rownames
+labeled_nondegenerate_genome <- labeled_nondegenerate_genome %>%
+  column_to_rownames("Genome")
+
+# Remove counts not assigned to a genome
+labeled_nondegenerate_genome <- labeled_nondegenerate_genome[rownames(labeled_nondegenerate_genome) != "", ]
+```
+
+
+## Labeled Genus Table - create "labeled_nondegenerate_genus"
+```{r}
+# Identify spectral count columns
+spectral_cols <- grep("PanC", names(labeled_nondegenerate_peptides), value = TRUE)
+
+# Create Genome Column and remove protein column
+labeled_nondegenerate_genus <- labeled_nondegenerate_peptides %>%
+  mutate(Genome = extract_genome(Proteins)) %>%
+  select(Genome, all_of(spectral_cols))
+
+# replace NAs with 0s
+labeled_nondegenerate_genus[is.na(labeled_nondegenerate_genus)] <- 0
+
+# remove Spectral Count from the column names
+labeled_nondegenerate_genus <- labeled_nondegenerate_genus %>%
+  rename_with(~ str_remove(.x, " Spectral Count"))
+
+# Pull Genome and Genus Information
+tax_genome_genus <- tax_table %>%
+  rownames_to_column(var = "Genome") %>%
+  dplyr::select(Genome, Genus) %>%
+  distinct()
+
+# Add Genus information to nondegenerate genome counts
+labeled_nondegenerate_genus <- labeled_nondegenerate_genus %>%
+  left_join(tax_genome_genus, by = "Genome")
+
+# Merge by genus
+labeled_nondegenerate_genus <- labeled_nondegenerate_genus %>%
+  group_by(Genus) %>%
+  summarise(across(where(is.numeric), sum, na.rm = TRUE))
+
+# Make genus the rownames
+labeled_nondegenerate_genus <- labeled_nondegenerate_genus %>%
+  column_to_rownames("Genus")
+
+# Remove counts not assigned to a genus
+labeled_nondegenerate_genus <- labeled_nondegenerate_genus[rownames(labeled_nondegenerate_genus) != "", ]
+```
+
+## Summarize at the Sample level - create "labeled_sample_summary"
+```{r}
+df <- labeled_data_all
+
+labeled_PSMs <- df %>%
+  count(Sample, name = "Labeled_PSMs")
+
+labeled_sample_summary <- df %>%
+  # Split the Proteins column into lists
+  mutate(
+    ProteinList = str_split(Proteins, ","),
+    GenomeCount = lengths(ProteinList),
+    Degeneracy = if_else(GenomeCount == 1, "NonDegenerate", "Degenerate")
+  ) %>%
+  group_by(Sample) %>%
+  summarise(
+    Labeled_NonDegenerate_Peptides = sum(Degeneracy == "NonDegenerate"),
+    Labeled_Degenerate_Peptides   = sum(Degeneracy == "Degenerate"),
+
+    Mean_MS2 = mean(
+      MS2IsotopicAbundances,
+      na.rm = TRUE
+    )
+  )
+
+labeled_sample_summary <- labeled_sample_summary %>%
+  left_join(labeled_PSMs, by = "Sample")
+```
+
+## Combined Genus Table - create "combined_nondegenerate_genus"
+```{r}
+# re-do the count tables
+unlabeled_nondegenerate_genus_table <- unlabeled_nondegenerate_genus
+colnames(unlabeled_nondegenerate_genus_table) <- paste0("Unlabeled_", colnames(unlabeled_nondegenerate_genus_table))
+
+labeled_nondegenerate_genus_table <- labeled_nondegenerate_genus
+colnames(labeled_nondegenerate_genus_table) <- paste0("Labeled_", colnames(labeled_nondegenerate_genus_table))
+
+combined_nondegenerate_genus <- unlabeled_nondegenerate_genus_table %>%
+  rownames_to_column("Genome") %>%
+  full_join(
+    labeled_nondegenerate_genus_table %>% 
+      rownames_to_column("Genome"),
+    by = "Genome"
+  ) %>%
+  column_to_rownames("Genome")
+
+```
+
+## Combined Sample Summary - create "combined_sample_summary"
+```{r}
+combined_sample_summaries <- full_join(
+  unlabeled_sample_summary,
+  labeled_sample_summary,
+  by = "Sample"
+)
+```
+# Phyloseq Objects
+```{r}
+# Format Unlabeled count table
+otu <- as.matrix(unlabeled_nondegenerate_genome)
+otu <- otu_table(otu, taxa_are_rows = TRUE)
+
+# Create Unlabeled Phyloseq
+ps_proteomics_unlabeled <- phyloseq(otu, tax, sam)
+
+# Format Labeled count table
+otu <- as.matrix(labeled_nondegenerate_genome)
+otu <- otu_table(otu, taxa_are_rows = TRUE)
+
+# Create Unlabeled Phyloseq
+ps_proteomics_labeled <- phyloseq(otu, tax, sam)
+
+
+# Create a new sam_table with metadata for unlabeled and labeled samples
+unlabeled_sam_table <- sam_table
+rownames(unlabeled_sam_table) <- paste0("Unlabeled_", rownames(unlabeled_sam_table))
+unlabeled_sam_table$Sample <- paste0("Unlabeled_", unlabeled_sam_table$Sample)
+unlabeled_sam_table$Dataset <- "Unlabeled"
+
+labeled_sam_table <- sam_table
+rownames(labeled_sam_table) <- paste0("Labeled_", rownames(labeled_sam_table))
+labeled_sam_table$Sample <- paste0("Labeled_", labeled_sam_table$Sample)
+labeled_sam_table$Dataset <- "Labeled"
+
+combined_sam_table <- rbind(unlabeled_sam_table, labeled_sam_table)
+combined_sam_table$Dataset <- factor(combined_sam_table$Dataset, levels = c("Unlabeled", "Labeled"))
+
+sam <- combined_sam_table
+
+# Format for Phyloseq
+sam <- sample_data(sam)
+
+
+# Re-do the count tables
+unlabeled_nondegenerate_genome_table <- unlabeled_nondegenerate_genome
+
+colnames(unlabeled_nondegenerate_genome_table) <- paste0("Unlabeled_", colnames(unlabeled_nondegenerate_genome_table))
+
+labeled_nondegenerate_genome_table <- labeled_nondegenerate_genome
+
+colnames(labeled_nondegenerate_genome_table) <- paste0("Labeled_", colnames(labeled_nondegenerate_genome_table))
+
+combined_nondegenerate_genome_counts <- unlabeled_nondegenerate_genome_table %>%
+  rownames_to_column("Genome") %>%
+  full_join(
+    labeled_nondegenerate_genome_table %>% 
+      rownames_to_column("Genome"),
+    by = "Genome"
+  ) %>%
+  column_to_rownames("Genome")
+
+# Replace NAs with 0s
+combined_nondegenerate_genome_counts[is.na(combined_nondegenerate_genome_counts)] <- 0
+
+otu <- as.matrix(combined_nondegenerate_genome_counts)
+otu <- otu_table(otu, taxa_are_rows = TRUE)
+
+# Assemble phyloseq object
+ps_proteomics_combined <- phyloseq(otu, tax, sam)
+```
+
+# Community Level Analysis
+## Community-Level Frequency Calculations
+```{r}
+combined_sample_summaries <- combined_sample_summaries %>%
+  mutate(
+    Percent_NonDegenerate_Labeled = 100 * (
+      Labeled_NonDegenerate_Peptides /
+      (Labeled_NonDegenerate_Peptides + Unlabeled_NonDegenerate_Peptides)
+    )
+  )
+
+combined_sample_summaries <- combined_sample_summaries %>%
+  mutate(`Frequency (%)` = (Labeled_PSMs/(Total_Unlabeled_Spectral_Count + Labeled_PSMs))*100)
+```
+
+# Taxonomic-Level Analysis
+## Taxonomic-Level Label Distributions
+```{r}
+# Identify samples to use in building distributions
+samples_of_interest <- sam_table %>%
+  filter(Vessel == "AC", Fraction == "L", Timepoint %in% c("8", "16", "24"), Substrate == "Inulin") %>%
+  pull(Sample)
+
+labeled_cols   <- paste0("Labeled_", samples_of_interest)
+unlabeled_cols <- paste0("Unlabeled_", samples_of_interest)
+
+# Create a summary at the genus level for the PSMs to use for distribution creation
+genus_summary <- combined_nondegenerate_genus %>%
+  rownames_to_column("Genus") %>%
+  
+  mutate(
+    Unlabeled = rowSums(select(., all_of(unlabeled_cols)), na.rm = TRUE),
+    Labeled   = rowSums(select(., all_of(labeled_cols)),   na.rm = TRUE)
+  ) %>%
+  
+  mutate(Total = Unlabeled + Labeled) %>%
+  
+  select(Genus, Unlabeled, Labeled, Total)
+
+# Create distributions
+hypergeom_test <- function(genus_summary) {
+  
+  # Total labeled and unlabeled in the entire dataset
+  L <- sum(genus_summary$Labeled)
+  U <- sum(genus_summary$Unlabeled)
+  
+  genus_summary %>%
+    mutate(
+      p_value = phyper(Labeled - 1, 
+                       m = L, 
+                       n = U, 
+                       k = Total,
+                       lower.tail = FALSE)
+    )
+}
+
+genus_distribution_results <- hypergeom_test(genus_summary)
+```
+
+## Taxonomic-Level Frequency - create "frequency_nondegenerate_genus"
+```{r}
+# Filter unlabeled dataframe to only contain rows that are present in the labeled dataframe
+
+taxa <- rownames(labeled_nondegenerate_genus)
+
+temp <- unlabeled_nondegenerate_genus[taxa, ]
+
+# Ensure both are data frames
+labeled_df   <- as.data.frame(labeled_nondegenerate_genus)
+unlabeled_df <- as.data.frame(temp)
+
+# Make sure row and column order match
+labeled_df   <- labeled_df[rownames(unlabeled_df), colnames(unlabeled_df)]
+unlabeled_df <- unlabeled_df[rownames(labeled_df), colnames(labeled_df)]
+
+# Element-wise division
+frequency_nondegenerate_genus <- labeled_df / (labeled_df + unlabeled_df)
+
+
+
+# Combined Unlabeled and Labeled Frequency dataframe
+combined_nondegenerate_genus_frequency <- combined_nondegenerate_genus 
+
+sample_bases <- intersect(
+  str_replace(unlabeled_cols, "Unlabeled_", ""),
+  str_replace(labeled_cols, "Labeled_", "")
+)
+
+# Apply conditional logic for PercentLabeled
+for (sample in sample_bases) {
+    unlabeled_col <- paste0("Unlabeled_", sample)
+    labeled_col   <- paste0("Labeled_", sample)
+    percent_col <- paste0(sample, "_PercentLabeled")
+  
+  unlabeled_vals <- as.numeric(as.character(combined_nondegenerate_genus_frequency[[unlabeled_col]]))
+  labeled_vals <- as.numeric(as.character(combined_nondegenerate_genus_frequency[[labeled_col]]))
+  
+  percent_vals <- case_when(
+    unlabeled_vals == 0 ~ NA_real_,                      # If Unlabelled is 0 → NA
+    labeled_vals == 0 ~ 0.00,                       # If Labelled is 0 → 0.00
+    TRUE ~ round((labeled_vals / (unlabeled_vals + labeled_vals)) * 100, 2)  # Otherwise → calculate %
+  )
+  
+  combined_nondegenerate_genus_frequency[[percent_col]] <- percent_vals
+}
+
+percent_cols <- grep("_PercentLabeled$", names(combined_nondegenerate_genus_frequency), value = TRUE)
+
+# Create long-format data for plotting, pull frequency numbers
+frequency_plot_data <- combined_nondegenerate_genus_frequency %>%
+    rownames_to_column("Genus") %>%
+    dplyr::select(Genus, all_of(percent_cols)) %>%
+    pivot_longer(
+      cols = -Genus,
+      names_to = "Sample_Type",
+      values_to = "Frequency"
+    ) %>%
+    mutate(
+      Sample = str_replace(Sample_Type, "_PercentLabeled$", "")
+    )
+
+# add metadata
+frequency_plot_data <- frequency_plot_data %>%
+  left_join(sam_table, by = "Sample")
+```
+
+## Taxonomic-Level Enrichment for Luminal AC samples
+```{r}
+nondegenerate_labeled_enrichment_L_AC <- labeled_data_all %>%
+  left_join(
+    sam_table %>% select(Sample, Fraction, Vessel, Timepoint, Diet),
+    by = "Sample"
+  ) %>%
+ filter(Fraction == "L") %>%
+ filter(Vessel == "AC") %>%
+  mutate(
+    n_proteins = str_count(Proteins, ",") + 1
+  ) %>%
+  filter(n_proteins == 1) %>%
+  select(-n_proteins)
+
+nondegenerate_labeled_enrichment_L_AC_genome <- nondegenerate_labeled_enrichment_L_AC %>%
+  mutate(Genome = extract_genome(Proteins))
+
+nondegenerate_labeled_enrichment_L_AC_genus <- nondegenerate_labeled_enrichment_L_AC_genome %>%
+  left_join(tax_genome %>% select(Genome, Genus), by = "Genome")
+```
+## Taxonomic Significance
+```{r}
+genus_summary <- combined_nondegenerate_genus_counts %>%
+  rownames_to_column("Genus") %>%
+  
+  # Identify columns
+  mutate(
+    Unlabeled = rowSums(select(., starts_with("Unlabeled_")), na.rm = TRUE),
+    Labeled   = rowSums(select(., starts_with("Labeled_")),   na.rm = TRUE)
+  ) %>%
+  
+  # Add total column
+  mutate(Total = Unlabeled + Labeled) %>%
+  
+  # Keep only the summary columns
+  select(Genus, Unlabeled, Labeled, Total)
+
+results <- hypergeom_test(genus_summary)
+
+sig_taxa <- results %>% filter(p_value < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
+
+```
+# Figures
+## Proteomic Data Quality Assessment (Figure 2)
+```{r}
+# Panel A (Figure 2A)
+plot_df <- combined_sample_summaries %>%
+  left_join(
+    sam_table %>%
+      dplyr::select(Sample, Fraction, Vessel, Vessel_num, Timepoint),
+    by = "Sample"
+  )
+## Set up hierarchical ordering
+plot_df <- plot_df %>%
+  mutate(
+    Timepoint = factor(Timepoint, levels = c("0", "8", "16", "24")),
+    Vessel = factor(Vessel, levels = c("AC", "TC", "DC"))
+  )
+## Create new labels
+plot_df <- plot_df %>%
+  mutate(
+    Label = paste(Vessel_num, Timepoint, sep = "_")
+  )
+## Combine hierarchy
+plot_df <- plot_df %>%
+  arrange(Timepoint, Vessel, Vessel_num) %>%
+  mutate(Label = factor(Label, levels = unique(Label)))
+## Plot
+unlabeled_psms <- ggplot(plot_df, aes(x = Label, y = Total_Unlabeled_Spectral_Count, fill = Fraction)) +
+    geom_col() +
+    facet_grid(. ~ Fraction, scales = "free_x", space = "free_x",
+               labeller = labeller(
+            Fraction = c(
+                "L" = "Luminal",
+                "M" = "Mucosal"
+            ))) +
+    labs(
+        x = "Sample",
+        y = "Total Unlabeled Spectral Count",
+        fill = "Fraction"
+    ) +
+    scale_fill_manual(
+        values = c("L" = "#EAE43C", "M" = "#E88C41"),
+        labels = c("L" = "Luminal", "M" = "Mucosal")
+    ) +
+    theme_bw(base_size = 10) +
+    theme(
+        axis.text.x = element_text(angle = 90, hjust = 1,vjust = 0.5, size = 6),
+        panel.spacing = unit(1, "lines"),
+        strip.background = element_blank()#,
+        #strip.text = element_blank()
+    )
+
+unlabeled_psms
+
+ggsave(file = "unlabeled_psms.svg", plot = unlabeled_psms ,width = 7.5, height =3, path=path)
+
+# Panel B (Figure 2B)
+# set up for custom coloring
+fraction_vec <- sam_table$Fraction[match(colnames(unlabeled_protein_all_counts),sam_table$Sample)]
+
+fraction_colors <- ifelse(fraction_vec == "L", "#EAE43C", "#E88C41")
+
+
+# Rarefaction Curve - Peptides to Proteins
+rarefaction_curve_pep_to_prot <- rarecurve(t(unlabeled_protein_all_counts), step =200, label = FALSE, ylab = "Proteins", xlab = "Peptides", col = fraction_colors)
+
+
+# Rarefaction Curve - Peptides to Genomes
+rarefaction_curve_pep_to_gen <- rarecurve(t(unlabeled_genome_all_counts), step =200, label = FALSE, ylab = "Genomes", xlab = "Peptides", col = fraction_colors)
+```
+## Label Significance (Figure 3)
+```{r}
+# Create the dataframe for plotting and add necessary information
+plot_df_labeled <- labeled_sample_summary %>%
+  left_join(
+    sam_table %>%
+      select(Sample, Fraction, Vessel, Vessel_num, Timepoint),
+    by = "Sample"
+  )
+
+plot_df_labeled <- plot_df_labeled %>%
+  mutate(
+    Fraction = factor(Fraction, levels = c("L", "M")),
+    Timepoint = factor(Timepoint, levels = c("0", "8", "16", "24")),
+    Vessel = factor(Vessel, levels = c("AC", "TC", "DC"))
+  )
+
+plot_df_labeled <- plot_df_labeled %>%
+  mutate(
+    Label = paste(Fraction, Vessel_num, Timepoint, sep = "_")
+  )
+
+plot_df_labeled <- plot_df_labeled %>%
+  arrange(Fraction, Timepoint, Vessel, Vessel_num) %>%
+  mutate(Label = factor(Label, levels = unique(Label)))
+
+
+plot_df_labeled <- plot_df_labeled %>%
+  mutate(
+    Timepoint_Group = if_else(Timepoint == "0", "0", "8/16/24")
+  )
+
+# Run the permutation Test (see Functions Set-Up)
+run_perm_tests(plot_df_labeled)
+
+# Figure 3
+labeled_psm_boxplot <- ggplot(
+    plot_df_labeled,
+    aes(x = Timepoint_Group, y = Labeled_PSMs, fill = Vessel)
+) +
+    geom_boxplot(
+        alpha = 1,
+        outlier.shape = 16,
+        outlier.size = 1.5,
+        fatten = 1
+    ) +
+    scale_y_log10() +
+    scale_fill_manual(
+        values = c(
+            "AC" = "#BB6EE0",
+            "TC" = "#5687C7",
+            "DC" = "#00B0BE"
+        ),
+        name = "Vessel"
+    ) +
+    
+    # Black significance asterisks
+    geom_text(
+        data = plot_df_labeled %>%
+            filter(Fraction == "L") %>%
+            distinct(Vessel) %>%
+            mutate(
+                y = asterisk_y,
+                Fraction = "L",
+                Timepoint_Group = "0"
+            ),
+        aes(
+            x = Timepoint_Group,
+            y = y,
+            label = "*"
+        ),
+        color = "black",
+        size = 8,
+        inherit.aes = FALSE
+    ) +
+    
+    labs(
+        x = "Label Status",
+        y = "Labeled PSMs (log scale)"
+    ) +
+    scale_x_discrete(
+        labels = c(
+            "0" = "Pre-Label",
+            "8/16/24" = "Post-Label"
+        )
+    ) +
+    theme_bw(base_size = 12) +
+    theme(
+        axis.text.x = element_text(
+            angle = 45,
+            hjust = 1
+        ),
+        panel.spacing = unit(0.5, "lines"),
+        strip.background = element_blank(),
+        legend.position = "none"
+    ) +
+    facet_grid(
+        rows = vars(Fraction),
+        cols = vars(Vessel),
+        labeller = labeller(
+            Fraction = c(
+                "L" = "Luminal",
+                "M" = "Mucosal"
+            )
+        )
+    )
+
+labeled_psm_boxplot
+
+ggsave(file ="C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/labeled_psm_boxplot.png", plot =labeled_psm_boxplot, width = 3.3, height = 4)
+```
+## Spatial and Temporal Label Distribution (Figure 4)
+```{r}
+plot_df <- full_join(
+     sam_table,
+     combined_sample_summaries,
+     by = "Sample"
+ ) %>%
+     filter(Timepoint != 0) %>% filter(Substrate == "Inulin")
+
+
+# Panel A (Figure 4A)
+spatial_frequency <- plot_df %>%
+   ggplot(aes(x = Vessel, y = `Frequency (%)`, fill = Vessel)) +
+  geom_boxplot(color = "black") +
+  facet_grid(cols = vars(Fraction),
+             labeller = labeller(
+            Fraction = c(
+                "L" = "Luminal",
+                "M" = "Mucosal"
+            )
+             )) +
+  scale_fill_manual(
+    values = c("AC" = "#BB6EE0", "TC" = "#5687C7","DC" = "#00B0BE")
+  ) +
+  scale_y_continuous(labels = label_number(accuracy = 0.01)) +
+  standard_plot_theme+
+    theme(
+      strip.background = element_blank(),
+      legend.position = "none"
+    )
+
+spatial_frequency
+     
+ggsave(file ="C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/spatial_frequency_boxplot.png", plot =spatial_frequency, width = 3.25, height = 3)
+
+# Panel B (Figure 4B)
+spatial_enrichment <- plot_df %>%
+   ggplot(aes(x = Vessel, y = Mean_MS2, fill = Vessel)) +
+  geom_boxplot(color = "black") +
+  facet_grid(cols = vars(Fraction),
+             labeller = labeller(
+            Fraction = c(
+                "L" = "Luminal",
+                "M" = "Mucosal"
+            )
+             )) +
+  scale_fill_manual(
+    values = c("AC" = "#BB6EE0", "TC" = "#5687C7","DC" = "#00B0BE")
+  ) +
+  scale_y_continuous(labels = label_number(accuracy = 0.01)) +
+  standard_plot_theme+
+    theme(
+      strip.background = element_blank(),
+      legend.position = "none"
+    ) +
+  ylab(label = "Mean Enrichment")
+
+spatial_enrichment
+     
+ggsave(file ="C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/spatial_enrichment_boxplot.png", plot =spatial_enrichment, width = 3.25, height = 3)
+
+# Panel C (Figure 4C)
+temporal_frequency <- plot_df %>%
+  filter(Timepoint %in% c("8","16","24")) %>%
+  ggplot(aes(x = Timepoint, y = `Frequency (%)`, fill = Timepoint)) +
+  geom_boxplot(color = "black") +
+  scale_fill_manual(
+    values = c("8" = "gray75", "16" = "gray50", "24" = "gray30")
+  ) +
+  scale_y_continuous(labels = label_number(accuracy = 0.01)) +
+  standard_plot_theme +
+  theme(legend.position = "none")
+
+temporal_frequency
+     
+ggsave(file ="C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/temporal_frequency_boxplot.png", plot =temporal_frequency, width = 2.5, height = 3)
+
+# Panel D (Figure 4D)
+temporal_enrichment <- plot_df %>%
+  filter(Timepoint %in% c("8","16","24")) %>%
+  ggplot(aes(x = Timepoint, y = Mean_MS2, fill = Timepoint)) +
+  geom_boxplot(color = "black") +
+  scale_fill_manual(
+    values = c("8" = "gray75", "16" = "gray50", "24" = "gray30")
+  ) +
+  standard_plot_theme+
+  theme(legend.position = "none") +
+  ylab(label = "Mean Enrichment") +
+  ylim(c(2,3.04))
+
+temporal_enrichment
+    
+ggsave(file ="C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/temporal_enrichment_boxplot.png", plot =temporal_enrichment, width = 2.5, height = 3) 
+```
+## Taxonomic Label Frequency (Figure 5)
+```{r}
+# This is the results using the subsetting above for just the AC-L samples from labeled timepoints
+sig_taxa <- genus_distribution_results %>% filter(p_value < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
+
+# Pull sample names + 0 hour samples
+samples_of_interest <- sam_table %>%
+  filter(Vessel == "AC", Fraction == "L", Substrate == "Inulin") %>%
+  pull(Sample)
+
+labeled_cols   <- paste0("Labeled_", samples_of_interest)
+
+L_AC_labeled_nondegenerate_genus <- combined_nondegenerate_genus[ ,labeled_cols]
+
+# Filter based on significance results
+L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus[rownames(L_AC_labeled_nondegenerate_genus) %in% sig_taxa, ]
+L_AC_labeled_nondegenerate_genus[is.na(L_AC_labeled_nondegenerate_genus)] <- 0
+L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus %>%
+  rename_with(~ str_remove(.x, "Labeled_"))
+
+# Rename for Aesthetics
+L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus %>% rename(AC_L_0hr_1 = PanC_20250226_04_DDA_01,
+                        AC_L_0hr_2 = PanC_20250226_04_DDA_04,
+                        AC_L_24hr_1 = PanC_20250226_04_DDA_07,
+                        AC_L_24hr_2 = PanC_20250226_04_DDA_10,
+                        AC_L_8hr_1 = PanC_20250701_01_DDA_01,
+                        AC_L_8hr_2 = PanC_20250701_01_DDA_04,
+                        AC_L_16hr_1 = PanC_20250701_01_DDA_07,
+                        AC_L_16hr_2 = PanC_20250701_01_DDA_10)
+L_AC_labeled_nondegenerate_genus <- as.matrix(L_AC_labeled_nondegenerate_genus)
+
+# Re-order by time
+L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus[,c("AC_L_0hr_1","AC_L_0hr_2","AC_L_8hr_1","AC_L_8hr_2","AC_L_16hr_1","AC_L_16hr_2","AC_L_24hr_1","AC_L_24hr_2")]
+
+# Normalize all numeric columns
+L_AC_labeled_nondegenerate_genus_normalized <- L_AC_labeled_nondegenerate_genus %>%
+  as_tibble(rownames = "Genus") %>%
+  mutate(across(
+    where(is.numeric),
+    ~ .x / sum(.x, na.rm = TRUE)
+  ))
+
+# Convert back to a numeric matrix for heatmap()
+L_AC_labeled_nondegenerate_genus_normalized <- L_AC_labeled_nondegenerate_genus_normalized %>%
+  column_to_rownames("Genus") %>%
+  as.matrix()
+
+# Apply prevalence filtering to remove taxa that do not have at least 2 labeled PSMs in both vessels from any timepoint
+
+# Convert matrix → tibble and keep genus names
+df <- L_AC_labeled_nondegenerate_genus %>%
+  as_tibble(rownames = "Genus")
+
+# Parse column metadata
+col_meta <- tibble(colname = colnames(df)[-1]) %>%   # skip Genus
+  separate(colname, into = c("Vessel", "Fraction", "Timepoint", "Replicate"),
+           sep = "_", remove = FALSE)
+
+labeled_cols_by_time <- col_meta %>%
+  filter(Fraction == "L") %>%
+  group_by(Timepoint) %>%
+  summarise(cols = list(colname))
+
+# df should be your numeric data only (no Genus column)
+
+df_num <- df |> select(-Genus)
+
+# Function: require ≥2 PSMs in BOTH replicates for a timepoint
+time_prevalence <- function(df, cols) {
+  stopifnot(length(cols) == 2)
+  (df[[cols[1]]] >= 2) & (df[[cols[2]]] >= 2)
+}
+
+# Start with FALSE: we want "passes ANY timepoint"
+keep_mask <- rep(FALSE, nrow(df_num))
+
+# labeled_cols_by_time should have one row per timepoint,
+# with a `cols` list-column of the two replicate colnames
+# e.g. cols = c("AC_L_0_1", "AC_L_0_2")
+
+for (i in seq_len(nrow(labeled_cols_by_time))) {
+  time_cols <- labeled_cols_by_time$cols[[i]]
+  keep_mask <- keep_mask | time_prevalence(df_num, time_cols)
+}
+
+df_filtered <- df[keep_mask, ]
+
+df_filtered <- column_to_rownames(df_filtered, var = "Genus")
+
+# Filter the frequency dataframe to include the AC_L samples and significant taxa
+taxa <- rownames(df_filtered)
+
+temp <- frequency_nondegenerate_genus[taxa, ]
+
+temp <- temp %>% rename(AC_L_0hr_1 = PanC_20250226_04_DDA_01,
+                        AC_L_0hr_2 = PanC_20250226_04_DDA_04,
+                        AC_L_24hr_1 = PanC_20250226_04_DDA_07,
+                        AC_L_24hr_2 = PanC_20250226_04_DDA_10,
+                        AC_L_8hr_1 = PanC_20250701_01_DDA_01,
+                        AC_L_8hr_2 = PanC_20250701_01_DDA_04,
+                        AC_L_16hr_1 = PanC_20250701_01_DDA_07,
+                        AC_L_16hr_2 = PanC_20250701_01_DDA_10)
+
+samples <- colnames(df_filtered)
+
+temp <- temp[ ,samples]
+
+
+# Generate a clustered heatmap based on PSM numbers and pull the order of the taxa
+p1 <- pheatmap::pheatmap(
+  df_filtered,
+  scale = "row",
+  fontsize_row = 8,
+  cluster_cols = FALSE,
+  main = "Labeled PSMs",
+  display_numbers = df_filtered
+)
+
+row_order <- p1$tree_row$order
+ordered_taxa <- rownames(df_filtered)[row_order]
+
+# Apply the order to the frequency dataframe
+temp_ordered <- temp[ordered_taxa, , drop = FALSE]
+
+# first convert NaN to 0
+temp <- temp %>%
+  mutate(across(
+    everything(),
+    ~ ifelse(is.nan(.x), 0, .x)
+  ))
+
+#create abundance summaries
+abund <- rowSums(as.matrix(df_filtered))
+
+# log transform counts
+abund_log <- log10(abund + 1)
+
+
+bar_anno <- rowAnnotation(
+  `Abundance
+  (log scale)` = anno_barplot(
+    abund_log,
+    gp = gpar(fill = "grey30"),
+    width = unit(2, "cm")
+  )
+)
+mat <- as.matrix(temp)
+
+ht <- Heatmap(
+  mat,
+  name = "Label Frequency",
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  col = colorRamp2(
+    seq(0, 1, length.out = 5),
+    c("white", "#DBACEE", "#BB6EE0", "#824F9A", "#4D315A")
+  ),
+  layer_fun = function(j, i, x, y, w, h, fill) {
+    # draw a full rectangle around each cell
+    grid.rect(
+      x = x, y = y, width = w, height = h,
+      gp = gpar(col = "grey15", fill = NA, lwd = 0.5)
+    )
+  },
+  # cell_fun = function(j, i, x, y, width, height, fill) {grid.text(sprintf("%.2f", mat[i, j]), x, y, gp = gpar(fontsize = 8, col = "black"))}, # this adds frequency values to the cells
+  row_names_gp = gpar(fontsize = 10),
+  row_names_side = "right",      # move rownames to the far right
+  right_annotation = bar_anno,   # barplot goes between heatmap and rownames
+)
+
+
+draw(ht)
+```
+## Taxonomic Diet Enrichment Comparison (Figure 6)
+```{r}
+# Keep only genera that were determined to be significantly labeled
+plot_dat <- nondegenerate_labeled_enrichment_L_AC_genus %>%
+  filter(Genus %in% sig_taxa)
+
+# Subset by Diet
+hf <- plot_dat %>%
+     filter(Diet == "High-Fiber") %>%
+     mutate(enrichment_signed = -MS2IsotopicAbundances)
+
+hp <- plot_dat %>%
+     filter(Diet == "High-Protein") %>%
+     mutate(enrichment_signed = MS2IsotopicAbundances)
+
+# Subset by Timepoint
+hf_24 <- hf %>%
+  filter(Timepoint == "24")
+
+hp_24 <- hp %>%
+  filter(Timepoint == "24")
+
+# Do statistical test to determine differences in distributions between diets
+stats_24 <- plot_dat %>%
+  filter(Timepoint == 24) %>%
+  group_by(Genus) %>%
+  filter(n_distinct(Diet) == 2) %>%
+  dplyr::summarize(
+    p.value = wilcox.test(
+      MS2IsotopicAbundances ~ Diet
+    )$p.value,
+    .groups = "drop"
+  ) %>%
+  mutate(
+    p.adj = p.adjust(p.value, method = "BH")
+  ) %>%
+  arrange(p.adj)
+
+stats_24
+
+
+
+effects_24 <- plot_dat %>%
+  filter(Timepoint == 24) %>%
+  group_by(Genus, Diet) %>%
+  dplyr::summarize(
+    median = median(MS2IsotopicAbundances, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  pivot_wider(
+    names_from = Diet,
+    values_from = median
+  ) %>%
+  mutate(
+    median_difference = `High-Protein` - `High-Fiber`
+  )
+
+
+results_24 <- left_join(stats_24, effects_24, by = "Genus") %>%
+  arrange(p.adj)
+
+results_24 <- results_24 %>%
+  mutate(
+    signif = case_when(
+      p.adj < 0.001 ~ "***",
+      p.adj < 0.01  ~ "**",
+      p.adj < 0.05  ~ "*",
+      TRUE ~ "ns"
+    )
+  )
+
+results_24 %>%
+  select(Genus, median_difference, p.adj, signif)
+
+
+# Create new order for plotting
+genus_order_24 <- results_24 %>%
+  arrange(median_difference) %>%
+  pull(Genus)
+
+hf_24 <- hf_24 %>%
+  filter(Genus %in% genus_order_24) %>%
+  mutate(Genus = factor(Genus, levels = genus_order_24))
+
+hp_24 <- hp_24 %>%
+  filter(Genus %in% genus_order_24) %>%
+  mutate(Genus = factor(Genus, levels = genus_order_24))
+
+# keep only genera with 5 or more PSMs
+hf_24_filt <- hf_24 %>%
+  group_by(Genus) %>%
+  filter(n() >= 10) %>%
+  ungroup()
+
+hp_24_filt <- hp_24 %>%
+  group_by(Genus) %>%
+  filter(n() >= 10) %>%
+  ungroup()
+
+
+# Figure 6
+genus_enrichment_by_diet <- ggplot() +
+    annotate(
+        "rect",
+        xmin = -60, xmax = 0,
+        ymin = -Inf, ymax = Inf,
+        fill = "#98C127",
+        alpha = 0.15
+    ) +
+    annotate(
+        "rect",
+        xmin = 0, xmax = 60,
+        ymin = -Inf, ymax = Inf,
+        fill = "#F45F74",
+        alpha = 0.15
+    ) +
+    geom_boxplot(
+        data = hf_24_filt,
+        aes(
+            x = enrichment_signed,
+            y = Genus
+        ),
+        width = 0.6,
+        outlier.shape = NA
+    ) +
+    geom_boxplot(
+        data = hp_24_filt,
+        aes(
+            x = enrichment_signed,
+            y = Genus
+        ),
+        width = 0.6,
+        outlier.shape = NA
+    ) +
+    geom_jitter(
+        data = hf_24_filt,
+        aes(
+            x = enrichment_signed,
+            y = Genus,
+            fill = "High-Fiber"
+        ),
+        color = "#98C127",
+        alpha = 0.4,
+        height = 0.15,
+        width = 0
+    ) +
+    geom_jitter(
+        data = hp_24_filt,
+        aes(
+            x = enrichment_signed,
+            y = Genus,
+            fill = "High-Protein"
+        ),
+        color = "#F45F74",
+        alpha = 0.4,
+        height = 0.15,
+        width = 0
+    ) +
+    scale_fill_manual(
+        values = c(
+            "High-Fiber" = "white",
+            "High-Protein" = "white"
+        )
+    ) +
+    labs(
+        x = "Label Enrichment",
+        fill = "Diet"
+    ) +
+    scale_x_continuous(
+        limits = c(-60,60),
+        labels = abs
+    ) +
+    theme_bw() +
+  guides(fill = guide_legend(position = "bottom")) +
+    coord_cartesian(xlim = c(-60, 60)) +
+    theme_bw()
+
+genus_enrichment_by_diet
+
+ggsave(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/genus_enrichment_by_diet.svg", plot = genus_enrichment_by_diet, width = 6.5, height = 3)
+```
+## Labeled PSM Summary (Table 1)
+```{r}
+# Enrichment Histoplots in table form
+labeled_long <- labeled_data_all %>%
+  left_join(
+    sam_table %>% select(Sample, Fraction, Vessel, Timepoint, Vessel_num),
+    by = "Sample"
+  )
+
+
+labeled_long <- labeled_long %>%
+  mutate(
+    Fraction = factor(Fraction, levels = c("L", "M")),
+    Timepoint = factor(Timepoint, levels = c("0", "8", "16", "24")),
+    Vessel = factor(Vessel, levels = c("AC", "TC", "DC"))
+  )
+labeled_long <- labeled_long %>%
+  mutate(
+    Label = paste(Fraction, Vessel, Timepoint, sep = "_")
+  )
+
+labeled_long <- labeled_long %>%
+  arrange(Fraction, Timepoint, Vessel, Vessel_num) %>%
+  mutate(Label = factor(Label, levels = unique(Label)),
+         Replicate = as.integer(sub("^[A-Z]+", "", Vessel_num)))
+
+# construct nested df
+hist_nested <- labeled_long %>%
+  group_by(Fraction, Vessel, Timepoint, Replicate) %>%
+  summarise(
+    hist_data = list(
+      tibble(
+        value = MS2IsotopicAbundances,
+        Replicate = Replicate
+      )
+    ),
+    .groups = "drop"
+  )
+
+
+# Compute per-replicate mean and max
+rep_stats <- labeled_long %>%
+  group_by(Fraction, Vessel, Timepoint, Replicate) %>%
+  summarise(
+    mean_value = mean(MS2IsotopicAbundances, na.rm = TRUE),
+    max_value  = max(MS2IsotopicAbundances, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+spark_layout <- rep_stats %>%
+  left_join(hist_nested, by = c("Fraction", "Vessel", "Timepoint", "Replicate"))
+
+
+spark_wide <- spark_layout %>%
+  mutate(Vessel = as.character(Vessel)) %>%
+  pivot_wider(
+    id_cols = c(Fraction, Timepoint, Replicate),
+    names_from = Vessel,
+    values_from = c(hist_data, mean_value, max_value),
+    names_glue = "{Vessel}_{.value}"
+  )
+
+# calculate maximum y axes for histograms
+fraction_ymax <- spark_wide %>%
+  mutate(
+    AC_maxcount = map_dbl(AC_hist_data, ~ max(hist(.x$value, plot = FALSE)$counts)),
+    TC_maxcount = map_dbl(TC_hist_data, ~ max(hist(.x$value, plot = FALSE)$counts)),
+    DC_maxcount = map_dbl(DC_hist_data, ~ max(hist(.x$value, plot = FALSE)$counts))
+  ) %>%
+  group_by(Fraction) %>%
+  summarise(
+    ymax = max(c(AC_maxcount, TC_maxcount, DC_maxcount)),
+    .groups = "drop"
+  )
+
+fraction_xmax <- spark_wide %>%
+  mutate(
+    AC_xmax = map_dbl(AC_hist_data, ~ max(.x$value, na.rm = TRUE)),
+    TC_xmax = map_dbl(TC_hist_data, ~ max(.x$value, na.rm = TRUE)),
+    DC_xmax = map_dbl(DC_hist_data, ~ max(.x$value, na.rm = TRUE))
+  ) %>%
+  group_by(Fraction) %>%
+  summarise(
+    xmax = max(c(AC_xmax, TC_xmax, DC_xmax), na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# add max histogram to the spark_wide
+spark_wide <- spark_wide %>%
+  left_join(fraction_ymax, by = "Fraction") %>%
+  left_join(fraction_xmax, by = "Fraction")
+
+# add PSM count totals for each histograms and reorder the columns
+spark_wide <- spark_wide %>%
+  mutate(
+    AC_psm_count = map_int(AC_hist_data, ~ nrow(.x)),
+    TC_psm_count = map_int(TC_hist_data, ~ nrow(.x)),
+    DC_psm_count = map_int(DC_hist_data, ~ nrow(.x))
+  ) %>%
+  relocate(AC_psm_count, .after = AC_hist_data) %>%
+  relocate(TC_psm_count, .after = TC_hist_data) %>%
+  relocate(DC_psm_count, .after = DC_hist_data)
+
+# change fraction names
+spark_wide <- spark_wide %>%
+  mutate(
+    Fraction = recode(Fraction,
+                      "L" = "Luminal",
+                      "M" = "Mucosal")
+  )
+
+
+# Histogram function
+single_hist <- function(df, ymax, xmax) {
+
+  rep_id <- unique(df$Replicate)
+
+  # Integer-aligned bins: one bin per integer value
+  breaks <- seq(0, xmax + 1, by = 1)
+
+  h <- hist(df$value, breaks = breaks, plot = FALSE)
+
+  # Log-transform counts while preserving sign for replicate 2
+  log_counts <- log10(h$counts + 1)
+  if (rep_id == 2) log_counts <- -log_counts
+
+  plot_df <- tibble(
+    mids = h$mids,
+    counts = log_counts,
+    Replicate = rep_id
+  )
+
+  ggplot(plot_df, aes(x = mids, y = counts, fill = factor(Replicate))) +
+    geom_hline(yintercept = 0, color = "grey70", linewidth = 0.3) +
+    geom_col(color = NA) +
+    scale_fill_manual(values = c("1" = "#EF909D", "2" = "#B2D64D")) +
+    coord_cartesian(
+      ylim =     if (rep_id == 1) {
+    y_limits <- c(0, log10(ymax + 1))
+  } else {
+    y_limits <- c(-log10(ymax + 1), 0)
+  },
+      xlim = c(0, xmax)
+    ) +
+    theme_minimal(base_size = 8) +
+    theme(
+      legend.position = "none",
+      panel.grid = element_blank(),
+      axis.title.x = element_blank(),
+      axis.text.x = element_blank(),
+      axis.ticks.x = element_blank(),
+      axis.title.y = element_blank(),
+      axis.text.y = element_blank(),
+      axis.ticks.y = element_blank(),
+      plot.margin = margin(0,0,0,0)
+    ) +
+    { if (rep_id == 2) scale_y_continuous(position = "right") else scale_y_continuous() } +
+    labs(x = NULL, y = NULL)
+}
+
+# helper function
+plot_to_html <- function(plt, width = 75, height = 30, res = 96) {
+  tmp <- tempfile(fileext = ".png")
+  ggplot2::ggsave(tmp, plt, width = width / res, height = height / res, dpi = res, bg = "white")
+  encoded <- base64enc::dataURI(file = tmp, mime = "image/png")
+  htmltools::HTML(glue::glue("<img src='{encoded}' style='width:{width}px; height:{height}px;'/>"))
+}
+
+# spark table function
+make_spark_table <- function(data) {
+
+  data %>%
+    gt(groupname_col = "Fraction") %>%
+    cols_hide(columns = c(ymax, xmax)) %>%
+    
+    tab_style(
+      style = cell_text(align = "center"),
+      locations = cells_body(columns = Replicate)
+    ) %>%
+    
+    tab_style(
+      style = cell_text(align = "center"),
+      locations = cells_body(
+      columns = matches("psm_count$|mean_value$|max_value$")
+      )
+    ) %>%
+    
+    tab_style(
+      style = cell_text(align = "right"),
+      locations = cells_body(
+        columns = c(AC_hist_data, TC_hist_data, DC_hist_data)
+      )
+    ) %>%
+
+    # ---- AC ----
+    text_transform(
+      locations = cells_body(columns = AC_hist_data),
+      fn = function(x) {
+        map(seq_along(x), function(i) {
+          df  <- data$AC_hist_data[[i]]
+      plt <- single_hist(df, ymax = data$ymax[i], xmax = data$xmax[i])
+
+          plot_to_html(plt)
+        })
+      }
+    ) %>%
+
+    # ---- TC ----
+    text_transform(
+      locations = cells_body(columns = TC_hist_data),
+      fn = function(x) {
+        map(seq_along(x), function(i) {
+          df  <- data$TC_hist_data[[i]]
+      plt <- single_hist(df, ymax = data$ymax[i], xmax = data$xmax[i])
+
+          plot_to_html(plt)
+        })
+      }
+    ) %>%
+
+    # ---- DC ----
+    text_transform(
+      locations = cells_body(columns = DC_hist_data),
+      fn = function(x) {
+        map(seq_along(x), function(i) {
+          df  <- data$DC_hist_data[[i]]
+      plt <- single_hist(df, ymax = data$ymax[i], xmax = data$xmax[i])
+
+          plot_to_html(plt)
+        })
+      }
+    ) %>%
+    
+    # ---- Labels ----
+  cols_label(
+        Timepoint = "Timepoint",
+        Replicate = "Tract",
+      
+        AC_hist_data = "Distribution*",
+        AC_psm_count = "PSM Count°",
+        AC_mean_value = "Mean`",
+        AC_max_value  = "Max¨",
+      
+        TC_hist_data = "Distribution*",
+        TC_psm_count = "PSM Count°",
+        TC_mean_value = "Mean`",
+        TC_max_value  = "Max¨",
+      
+        DC_hist_data = "Distribution*",
+        DC_psm_count = "PSM Count°",
+        DC_mean_value = "Mean`",
+        DC_max_value  = "Max¨"
+      ) %>%
+
+    # ---- Rounding Mean Values ----
+      fmt_number(
+      columns = ends_with("mean_value"),
+      decimals = 1
+    ) %>%
+
+    # ---- Spanners ----
+    tab_spanner("Ascending Colon", columns = starts_with("AC_")) %>%
+    tab_spanner("Transverse Colon", columns = starts_with("TC_")) %>%
+    tab_spanner("Descending Colon", columns = starts_with("DC_")) %>%
+
+    # ---- Move identifying columns ----
+    cols_move_to_start(c(Fraction, Timepoint, Replicate))
+
+
+}
+
+
+
+spark_table <- make_spark_table(spark_wide)
+spark_table
+spark_wide$xmax
+spark_wide$ymax
+
+gtsave(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/enrichment_table.html", data = spark_table)
+```
+# Supplemental Figures
+## Luminal Label Frequency (Figure S3)
+```{r}
+plot_df <- full_join(
+     sam_table,
+     combined_sample_summaries,
+     by = "Sample"
+ ) %>%
+     filter(Timepoint != 0) %>% filter(Substrate == "Inulin")
+
+temporal_spatial_frequency <- plot_df %>%
+  filter(Fraction == "L") %>%
+  filter(Timepoint %in% c("8","16","24")) %>%
+  ggplot(aes(x = Timepoint, y = `Frequency (%)`, group = Vessel_num)) +
+  geom_line(aes(color = Vessel)) +
+  geom_point(aes(color = Vessel)) +
+  scale_color_manual(
+    values = c("AC" = "#BB6EE0", "TC" = "#5687C7","DC" = "#00B0BE")
+  ) +
+  theme_bw() +
+  standard_plot_theme
+
+temporal_spatial_frequency
+
+ggsave(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/temporal_spatial_frequency.svg", plot = temporal_spatial_frequency, width = 3.3, height = 4)
+```
+## Taxonomic Frequency vs Enrichment (Figure S4)
+```{r}
+freq_selected <- freq_selected <- frequency_plot_data %>%
+  select(Genus, Sample, Frequency)
+
+# Create Enrichment dataframe
+nondegenerate_labeled_enrichment <- labeled_data_all %>%
+  left_join(
+    sam_table %>% select(Sample, Fraction, Vessel, Timepoint, Vessel_num),
+    by = "Sample"
+  ) %>%
+ # filter(Fraction == "L") %>%
+ # filter(Timepoint %in% c("8", "16", "24")) %>%
+  mutate(
+    n_proteins = str_count(Proteins, ",") + 1
+  ) %>%
+  filter(n_proteins == 1) %>%
+  select(-n_proteins) %>%
+  select(MS2IsotopicAbundances, Proteins, Sample)
+
+nondegenerate_labeled_enrichment_genome <- nondegenerate_labeled_enrichment %>%
+  mutate(Genome = extract_genome(Proteins))
+
+nondegenerate_labeled_enrichment_genus <- nondegenerate_labeled_enrichment_genome %>%
+  left_join(tax_genome %>% select(Genome, Genus), by = "Genome")
+
+nondegenerate_labeled_enrichment_genus <- nondegenerate_labeled_enrichment_genus %>%
+  select(-c(Proteins, Genome)) %>%                 # remove protein IDs and genome information
+  group_by(Genus, Sample) %>%           # aggregate by genus × sample
+  summarise(
+    MeanEnrichment = mean(MS2IsotopicAbundances, na.rm = TRUE),
+    nPeptides = n(),                    # optional: how many peptides contributed
+    .groups = "drop"
+  )
+
+enrich_selected <- nondegenerate_labeled_enrichment_genus %>%
+  select(Genus, Sample, MeanEnrichment,nPeptides)
+
+# Merge the two datasets
+merged_plot_data <- freq_selected %>%
+  left_join(enrich_selected, by = c("Genus", "Sample"))
+
+# Identify rows where both columns are non-zero and not NA/NaN
+valid_rows <- !is.na(merged_plot_data$Frequency) &
+              !is.na(merged_plot_data$MeanEnrichment) &
+              merged_plot_data$Frequency != 0 &
+              merged_plot_data$MeanEnrichment != 0
+
+# Initialize new columns with NA
+merged_plot_data$Frequency_z <- NA
+merged_plot_data$MeanEnrichment_z <- NA
+
+# Apply z-score normalization using scale() to valid rows only
+merged_plot_data$Frequency_z[valid_rows] <- scale(merged_plot_data$Frequency[valid_rows])
+merged_plot_data$MeanEnrichment_z[valid_rows] <- scale(merged_plot_data$MeanEnrichment[valid_rows])
+
+# Add Metadata
+merged_plot_data <- merged_plot_data %>%
+  left_join(sam_table, by = "Sample")
+
+
+merged_plot_data_filtered <- merged_plot_data[
+  merged_plot_data$Genus %in% sig_taxa,
+]
+
+scatter_enrich_freq <- merged_plot_data_filtered %>%
+    subset( (nPeptides > 8) &
+        (Frequency > 0) &
+            (MeanEnrichment > 0) &
+            (Vessel_num %in% c("AC1", "AC2")) &
+            (Fraction == "L")
+    ) %>%
+    ggplot(aes(x = Frequency, y = MeanEnrichment, color = Genus, shape = Vessel_num, size = nPeptides)) +
+    geom_point(alpha = 0.7) +
+    labs(x = "Frequency (%)",
+         y = " Mean Enrichment"
+    ) +
+    scale_size_continuous(
+        range = c(2, 6)) +
+    labs(
+        size = "Labeled PSMs",
+        shape = "Tract"
+    ) +
+    guides(
+        shape = guide_legend(ncol = 1,
+                             override.aes = list(size = 2)),
+        color = guide_legend(ncol = 3,
+                             override.aes = list(size = 2)),
+        size = guide_legend(ncol = 3)
+    ) +
+    theme_minimal(base_size = 10) +
+    theme(
+        legend.position = "bottom",
+        legend.box = "horizontal",
+        legend.box.spacing = unit(0.05, "cm"),
+        legend.spacing.x = unit(0.05, "cm"),
+        legend.key.width = unit(0.3, "cm"),
+        legend.key.height = unit(0.3, "cm"),
+        legend.text = element_text(size = 7),
+        legend.title = element_text(size = 8)
+    )
+
+
+### AS OF RIGHT NOW THIS IS INCOMPLETE. I did some sort of filtering that I cannot replicate to create the figure that is in the manuscript
+
+ggsave(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/Figures/scatter_enrich_freq.svg", plot = scatter_enrich_freq, width = 6.5, height = 3)
+
+
+
+
+```
