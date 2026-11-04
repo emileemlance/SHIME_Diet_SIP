@@ -9,7 +9,7 @@ output: pdf_document
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-##Load Libraries
+# Load Libraries
 ```{r libraries, echo = FALSE, warning = FALSE}
 library(knitr)
 library(BiocStyle)
@@ -27,13 +27,46 @@ library(DT)
 library(dplyr)
 library(rcompanion)
 library(decontam)
+library(lubridate)
+library(ggrepel)
+library(compositions)
 ```
 
-##Load and format the Fastq Files
-These were obtained from the CQLS infrastructure.
-Files found here: /nfs2/hts/nextseq/250530_VH00571_564_AAGKCHLM5/L1-dual-8bp-0mm
+# Set Paths and Directories
+```{r}
+project_dir <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment"
+
+fastq_dir <- file.path(
+  project_dir,
+  "Sample Processing",
+  "Genomics",
+  "FastQ_files"
+)
+
+metadata_dir <- file.path(
+  project_dir,
+  "Sample Processing",
+  "Genomics"
+)
+
+taxonomy_dir <- file.path(
+  project_dir,
+  "SHIME_Project"
+)
+
+output_dir <- file.path(
+  project_dir,
+  "Analysis_Output"
+)
+
+
+```
+
+# Run DADA2 Pipeline
+## Load and format the Fastq Files
+The genomic dataset generated and analyzed during the current study are available in the SRA database under the accession number PRJNA1492188.
 ```{r Fastq files, warning = FALSE}
-path <- "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Genomics/FastQ_files"
+path <- fastq_dir
 #sort forward and reverse reads
 fnFs <- sort(list.files(path, pattern="_R1_001.fastq.gz", full.names = TRUE))
 fnRs <- sort(list.files(path, pattern="_R2_001.fastq.gz", full.names = TRUE))
@@ -45,7 +78,7 @@ plotQualityProfile(fnFs[1:2])
 plotQualityProfile(fnRs[1:2])
 ```
 
-##Filter and Trim the Fastq Files
+## Filter and Trim the Fastq Files
 Forward and reverse files are matched, trimmed based on quality of reads with a maximum error rate of 2, then filtered. Trimmed and filtered files are placed in a new folder.
 ```{r}
 filt_path <- file.path(path, "filtered_redo_again") 
@@ -60,7 +93,7 @@ head(out_redo_again)
 dim(out_redo_again)
 ```
 
-##Evaluate Error Rates
+## Evaluate Error Rates
 ```{r errors}
 #Learn error rates
 errF_redo_again <- learnErrors(filtFs_redo_again, multithread=TRUE)
@@ -77,7 +110,7 @@ dadaRs_redo_again <- dada(filtRs_redo_again, err=errR_redo_again, multithread=TR
 dadaFs_redo_again[[1]]
 ```
 
-##Merge Pairs and Remove Chimeras
+## Merge Pairs and Remove Chimeras
 ```{r pairs}
 #Merge Paired Reads
 mergers_redo_again <- mergePairs(dadaFs_redo_again, filtFs_redo_again, dadaRs_redo_again, filtRs_redo_again, verbose=TRUE)
@@ -90,7 +123,7 @@ dim(seqtab_redo_again)
 table(nchar(getSequences(seqtab_redo_again))) # most reads are 252 and 253 bp long
 ```
 
-##Remove reads with varied lengths
+## Remove reads with varied lengths
 ```{r length}
 # Get the sequence lengths
 seq_lengths <- nchar(getSequences(seqtab_redo_again))
@@ -102,26 +135,16 @@ keep_seqs <- seq_lengths >= 252 & seq_lengths <= 253
 seqtab_redo_again_filtered <- seqtab_redo_again[, keep_seqs]
 ```
 
-##Look at Sample Reads Throughout the Pipeline
+## Remove Chimeras
 ```{r, warning = FALSE}
 #Remove chimeras
 seqtab.nochim_redo_again <- removeBimeraDenovo(seqtab_redo_again_filtered, method="consensus", multithread=TRUE, verbose=TRUE)
 dim(seqtab.nochim_redo_again)
-sum(seqtab.nochim_redo_again)/sum(seqtab_redo_again)
-
-
-#Track samples
-getN_redo_again <- function(x) sum(getUniques(x))
-track_redo_again <- cbind(out_redo_again, sapply(dadaFs_redo_again, getN_redo_again), sapply(dadaRs_redo_again, getN_redo_again), sapply(mergers_redo_again, getN_redo_again), rowSums(seqtab.nochim_redo_again))
-colnames(track_redo_again) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
-rownames(track_redo_again) <- sample.names
-head(track_redo_again)
-track_redo_again <- as.data.frame(track_redo_again)
-track_redo_again$percent_retained <- ((track_redo_again$nonchim)/(track_redo_again$input))*100
+sum(seqtab.nochim_redo_again)/sum(seqtab_redo_again_filtered)
 ```
 
-##Format the Sequence file
-```{r format}
+## Reformat Sample Names
+```{r}
 # New sample names
 new_names <- c(
   "250403_ContaminationControl_A", "250403_ContaminationControl_B", "250403_ContaminationControl_C",
@@ -172,25 +195,37 @@ rownames(seqtab.nochim_redo_again)[target_rows1] <- new_names1
 rownames(seqtab.nochim_redo_again) <- sub("_S[0-9]+_F_filt.fastq.gz$", "", rownames(seqtab.nochim_redo_again))
 ```
 
-##Assign Taxonomy Using GTDB
-```{r taxonomy}
-#assign taxonomy to genus level
-taxa_redo_again <- assignTaxonomy(seqtab.nochim_redo_again, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/GTDB_bac120_arc122_ssu_r202_Genus.fa.gz", multithread=TRUE)
-#assign taxonomy to species level
-taxa_redo_again <- addSpecies(taxa_redo_again, "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/SHIME_Project/GTDB_bac120_arc122_ssu_r202_Species.fa.gz")
+## Look at Sample Reads Through the Pipeline
+```{r}
+#Track samples
+getN_redo_again <- function(x) sum(getUniques(x))
+
+track_redo_again <- cbind(out_redo_again, sapply(dadaFs_redo_again, getN_redo_again), sapply(dadaRs_redo_again, getN_redo_again), sapply(mergers_redo_again, getN_redo_again), rowSums(seqtab.nochim_redo_again))
+
+colnames(track_redo_again) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
+
+sample.names <- rownames(seqtab.nochim_redo_again)
+rownames(track_redo_again) <- sample.names
+head(track_redo_again)
+track_redo_again <- as.data.frame(track_redo_again)
+track_redo_again$percent_retained <- ((track_redo_again$nonchim)/(track_redo_again$input))*100
+View(track_redo_again)
 ```
 
-# Generate the sample dataframe
+## Generate the sample dataframe
 ```{r}
-samdf <- read.csv(file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Sample Processing/Genomics/sample_metadata.csv")
-
+samdf <- read.csv(
+  file.path(metadata_dir, "sample_metadata.csv"))
 
 # Set SampleIDs as rownames
 rownames(samdf) <- samdf[[1]] 
 samdf <- samdf[, -1]
+
+#add read numbers
+samdf$num_reads <- track_redo_again$nonchim[match(rownames(samdf), rownames(track_redo_again))]
 ```
 
-##Create the Phyloseq object
+# Create the Phyloseq object
 ```{r phyloseq}
 #phyloseq
 ps_redo_again <- phyloseq(otu_table(seqtab.nochim_redo_again, taxa_are_rows=FALSE), 
@@ -218,10 +253,11 @@ ps_redo_again %>%
   )
 
 # pull taxa for database comparison
-genomic_taxa <- as.data.frame(ps_redo_again@tax_table) %>%
-  rename(
-    Domain = Kingdom
-  )
+genomic_taxa <- ps_redo_again@tax_table %>%
+  as.matrix() %>%
+  as.data.frame() %>%
+  rename(Domain = Kingdom)
+
 
 ps_redo_again <- ps_redo_again %>%
 # Fix names for taxonomic ranks not identified
@@ -229,14 +265,24 @@ ps_redo_again <- ps_redo_again %>%
 
 View(ps_redo_again@tax_table)
 
-saveRDS(ps_redo_again, file = "C:/Users/emile/OneDrive - Oregon State University/NIH Pre-biotics/SHIME Experiment/Shime_Project/ps_final.rds")
+saveRDS(
+  ps_redo_again,
+  file = file.path(taxonomy_dir, "ps_final.rds")
+)
+```
+## Load the Phyloseq object
+```{r}
+ps_redo_again <- readRDS(
+  file = file.path(taxonomy_dir, "ps_final.rds")
+)
 ```
 
-##Comparison with the Proteomics Database
+
+# Compare Taxonomy with the Proteomics Database
 MGnify database file from here: https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/human-gut/v2.0.2/genomes-all_metadata.tsv
 
 ```{r database}
-genome_metadata <- read_tsv("C:/Users/emile/Downloads/genomes-all_metadata (3).tsv")
+genome_metadata <- read_tsv(file.path(metadata_dir, "genomes-all_metadata.tsv"))
 MGnify_taxa <- as.data.frame(genome_metadata)
 rownames(MGnify_taxa) <- MGnify_taxa[,1]
 MGnify_taxa <- MGnify_taxa[, "Lineage", drop = FALSE]
@@ -286,6 +332,59 @@ genomic_aggregated <- genomic_taxa %>%
 unmatched_taxa <- anti_join(genomic_aggregated, MGnify_aggregated, by = c("Domain","Phylum","Class","Order","Family","Genus"))
 View(unmatched_taxa)
 
+#look at top 200 taxa
+genomic_top_aggregated <- genomic_taxa[1:200, ] 
+genomic_top_aggregated$row_id <- rownames(genomic_top_aggregated)
+genomic_top_aggregated <- genomic_top_aggregated %>%
+  group_by(across(-row_id)) %>%
+  summarise(row_names = paste(row_id, collapse = ", "), .groups = "drop")
+
+unmatched_top_taxa <- anti_join(genomic_top_aggregated, MGnify_aggregated, by = c("Domain","Phylum","Class","Order","Family","Genus"))
+View(unmatched_top_taxa)
+
+write.csv(unmatched_top_taxa, file.path(output_dir, "unmatched_top_taxa.csv"))
+
+# make pie charts at each level for above
+create_pie_chart <- function(data, column_name) {
+  df <- data %>%
+    count(!!sym(column_name)) %>%
+    arrange(desc(n)) %>%
+    mutate(taxon = !!sym(column_name)) %>%
+    mutate(taxon = ifelse(row_number() > 20, "Other", taxon)) %>%
+    group_by(taxon) %>%
+    summarise(n = sum(n), .groups = "drop") %>%
+    mutate(percentage = n / sum(n) * 100,
+           label = paste0(taxon, " (", round(percentage, 1), "%)")) %>%
+    arrange(desc(percentage)) %>%
+    mutate(ypos = cumsum(percentage) - 0.5 * percentage,
+           angle = 90 - 360 * (ypos / 100),
+           hjust = ifelse(angle < -90, 1, 0),
+           angle = ifelse(angle < -90, angle + 180, angle))
+
+  ggplot(df, aes(x = 1, y = percentage, fill = taxon)) +
+    geom_col(width = 1, color = "white") +
+    coord_polar(theta = "y") +
+    theme_void() +
+    labs(title = paste("Top 20", column_name, "Taxa"), fill = column_name) +
+    geom_text(aes(x = 1.2, y = ypos, label = label, angle = angle, hjust = hjust),
+              size = 3, inherit.aes = FALSE) +
+    geom_segment(aes(x = 1, xend = 1.15, y = ypos, yend = ypos),
+                 color = "gray30", linewidth = 0.3, inherit.aes = FALSE)
+}
+
+
+
+
+# List of taxonomic columns
+taxa_columns <- c("Domain", "Phylum", "Class", "Order", "Family", "Genus", "Species")
+
+# Generate pie charts for each column
+for (col in taxa_columns) {
+  print(create_pie_chart(unmatched_taxa, col))
+}
+
+
+
 # Create tallies at various levels
 # Define the taxonomic levels
 levels_to_match <- list(
@@ -321,44 +420,141 @@ genomic_taxa %>%
   )
 ```
 
-# Statistical testing
+# Analysis
+## Calculate Alpha Diversity Metrics
 ```{r}
-# Set up
-#calculate alpha diversity metrics
 sam_data <- as.data.frame(ps_redo_again %>%
  ps_calc_diversity(rank = "Genus", index = "shannon") %>%
  ps_calc_richness(rank = "Genus", index = "observed") %>%
  samdat_tbl())
 
-sam_data <- column_to_rownames(sam_data, var = colnames(sam_data)[1])
+View(sam_data)
+
 ```
+
+## Taxonomic Coverage
+```{r}
+# Keep only true samples
+ps_temp <- ps_redo_again %>% ps_filter(Control == False)
+
+# Agglomerate to genus level
+ps.genus <- tax_glom(ps_temp, taxrank = "Genus")
+
+# Convert to relative abundance
+ps.rel <- transform_sample_counts(ps.genus, function(x) x / sum(x))
+
+# Extract abundance matrix
+otu <- otu_table(ps.rel)
+
+if (taxa_are_rows(ps.rel)) {
+    otu <- t(otu)
+}
+
+# Identify top 15 genera by mean relative abundance
+mean_abund <- colMeans(otu)
+
+top15_taxa <- names(sort(mean_abund, decreasing = TRUE))[1:15]
+
+# Calculate proportion represented by top 15 genera in each sample
+top15_prop <- rowSums(otu[, top15_taxa])
+
+# Summary statistics
+mean_pct <- mean(top15_prop) * 100
+sd_pct <- sd(top15_prop) * 100
+
+sprintf(
+    "The 15 most abundant genera accounted for %.1f%% ± %.1f%% of the total community abundance across samples.",
+    mean_pct,
+    sd_pct
+)
+
+```
+
+## Bar Plot Visualization (Figure S2)
+```{r}
+# Create a subsetted version of the phyloseq object for easier plotting
+ps_faceted <- ps_redo_again %>%
+  ps_mutate(
+    Fraction = recode(Fraction,
+                      "L" = "Luminal",
+                      "M" = "Mucosal"),
+    FacetCol = case_when(
+      Fraction == "Luminal" & Replicate == 1 ~ "Luminal R1",
+      Fraction == "Luminal" & Replicate == 2 ~ "Luminal R2",
+      Fraction == "Mucosal" & Replicate == 1 ~ "Mucosal R1",
+      Fraction == "Mucosal" & Replicate == 2 ~ "Mucosal R2"
+    ),
+    FacetCol = factor(
+      FacetCol,
+      levels = c("Luminal R1", "Luminal R2", "Mucosal R1", "Mucosal R2")
+    ),
+    Colon.Segment = factor(
+      Colon.Segment,
+      levels = c("AC", "TC", "DC")
+    )
+  )
+
+
+  p <- ps_faceted %>%
+  ps_filter(Control == "True Sample") %>%
+  comp_barplot(
+    tax_level = "Genus",
+    facet_by = c("Colon.Segment", "FacetCol"),
+    n_taxa = 15,
+    sample_order = rownames(sample_data(.))[order(as.numeric(substr(rownames(sample_data(.)), 1, 6)))]
+  )
+  
+genus_relative_abundance_over_time <- p +
+  labs(
+    x = "Timepoint",
+    y = "Relative Abundance"
+  ) +
+  theme_bw(base_size = 10) +
+  theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.title.x = element_blank(),
+    strip.text = element_blank(),
+    strip.background = element_blank()
+  )
+  
+ggsave(file = file.path(output_dir, "genus_relative_abundance_over_time.svg"), genus_relative_abundance_over_time, width =6, height =4)
+```
+
 ## Control Period
-Are the communities in both replicates similar during the control period?
+Exploratory analysis to ask whether the communities in both replicates similar during the control period.
 ```{r}
 # Alpha Diversity
 ## t test for luminal AC
 AC_control_data <- sam_data %>%
-     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("AC1",    "AC2") & Fraction == "L")
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("AC1",    "AC2") & Fraction == "L" & num_reads > 1000)
 
 AC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, AC_control_data) %>%
+     print()
+AC_control_test <- t.test(observed_Genus ~ Colon.Vessel, AC_control_data) %>%
      print()
 
 ## t test for luminal TC
 TC_control_data <- sam_data %>%
-     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("TC1",    "TC2") & Fraction == "L")
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("TC1",    "TC2") & Fraction == "L" & num_reads > 1000)
 
 TC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, TC_control_data) %>%
      print()
+TC_control_test <- t.test(observed_Genus ~ Colon.Vessel, TC_control_data) %>%
+     print()
+
 ## t test for luminal DC
 DC_control_data <- sam_data %>%
-     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("DC1",    "DC2") & Fraction == "L")
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("DC1",    "DC2") & Fraction == "L" & num_reads > 1000)
 
 DC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, DC_control_data) %>%
      print()
+DC_control_test <- t.test(observed_Genus ~ Colon.Vessel, DC_control_data) %>%
+     print()
 
 ## Boxplot for luminal Shannon Diversity
-shannon_luminal_box <- ps_redo_again %>%
-     ps_filter(Treatment.Period == "Stabilization", Fraction == "L") %>%
+shannon_luminal_shannon_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period == "Stabilization", Fraction == "L" & num_reads > 1000) %>%
      ps_calc_diversity(rank = "Genus", index = "shannon") %>%
      samdat_tbl() %>%
      ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
@@ -366,31 +562,50 @@ shannon_luminal_box <- ps_redo_again %>%
      geom_jitter(aes(color = Replicate), size = 1.75, stroke = 0.75, show.legend = T) +
      theme_bw() +
      labs(x = "Shannon Diversity", title = "Luminal Shannon Diversity")
-shannon_luminal_box
+shannon_luminal_shannon_box
+
+## Boxplot for luminal observed richness
+shannon_luminal_observed_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period == "Stabilization", Fraction == "L" & num_reads > 1000) %>%
+     ps_calc_richness(rank = "Genus", index = "observed") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = observed_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Replicate), outlier.shape = NA) +
+     geom_jitter(aes(color = Replicate), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "# Observed Genera", title = "Luminal Observed Richness")
+shannon_luminal_observed_box
 
 ## t test for mucosal AC
 AC_control_data <- sam_data %>%
-     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("AC1",    "AC2") & Fraction == "M")
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("AC1",    "AC2") & Fraction == "M" & num_reads > 1000)
 
 AC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, AC_control_data) %>%
+     print()
+AC_control_test <- t.test(observed_Genus ~ Colon.Vessel, AC_control_data) %>%
      print()
 
 ## t test for mucosal TC
 TC_control_data <- sam_data %>%
-     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("TC1",    "TC2") & Fraction == "M")
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("TC1",    "TC2") & Fraction == "M" & num_reads > 1000)
 
 TC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, TC_control_data) %>%
      print()
+TC_control_test <- t.test(observed_Genus ~ Colon.Vessel, TC_control_data) %>%
+     print()
+
 ## t test for mucosal DC
 DC_control_data <- sam_data %>%
-     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("DC1",    "DC2") & Fraction == "M")
+     subset(Treatment.Period == "Stabilization" & Colon.Vessel %in% c("DC1",    "DC2") & Fraction == "M" & num_reads > 1000)
 
 DC_control_test <- t.test(shannon_Genus ~ Colon.Vessel, DC_control_data) %>%
+     print()
+DC_control_test <- t.test(observed_Genus ~ Colon.Vessel, DC_control_data) %>%
      print()
 
 ## Boxplot for mucosal Shannon Diversity
 shannon_luminal_box <- ps_redo_again %>%
-     ps_filter(Treatment.Period == "Stabilization", Fraction == "M") %>%
+     ps_filter(Treatment.Period == "Stabilization", Fraction == "M" & num_reads > 1000) %>%
      ps_calc_diversity(rank = "Genus", index = "shannon") %>%
      samdat_tbl() %>%
      ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
@@ -400,10 +615,22 @@ shannon_luminal_box <- ps_redo_again %>%
      labs(x = "Shannon Diversity", title = "Mucosal Shannon Diversity")
 shannon_luminal_box
 
+## Boxplot for mucosal Observed Richness
+shannon_luminal_observed_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period == "Stabilization", Fraction == "M" & num_reads > 1000) %>%
+     ps_calc_richness(rank = "Genus", index = "observed") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = observed_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Replicate), outlier.shape = NA) +
+     geom_jitter(aes(color = Replicate), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "# Observed Genera", title = "Mucosal Observed Richness")
+shannon_luminal_observed_box
+
 # Beta Diversity
 ## Luminal
 pcoa_control_luminal <- ps_redo_again %>%
- ps_filter(Treatment.Period == "Stabilization" & Fraction == "L") %>%
+ ps_filter(Treatment.Period == "Stabilization" & Fraction == "L" & num_reads > 1000) %>%
  tax_agg(rank = "Species") %>%
  dist_calc(dist = "bray") %>%
  ord_calc(method = "PCoA") %>%
@@ -416,15 +643,16 @@ pcoa_control_luminal <- ps_redo_again %>%
 pcoa_control_luminal
 
 beta_control_luminal <- ps_redo_again %>%
-   ps_filter(Treatment.Period == "Stabilization" & Fraction == "L") %>%
+   ps_filter(Treatment.Period == "Stabilization" & Fraction == "L" & num_reads > 1000) %>%
    tax_agg(rank = "Species") %>%
    dist_calc(dist = "bray") %>%
    dist_permanova(variables = c("Colon.Segment", "Replicate"), n_perms = 999, seed = 123) %>%
    perm_get()
+beta_control_luminal
 
 ## Mucosal
 pcoa_control_mucosal <- ps_redo_again %>%
- ps_filter(Treatment.Period == "Stabilization" & Fraction == "M") %>%
+ ps_filter(Treatment.Period == "Stabilization" & Fraction == "M" & num_reads > 1000) %>%
  tax_agg(rank = "Species") %>%
  dist_calc(dist = "bray") %>%
  ord_calc(method = "PCoA") %>%
@@ -437,131 +665,181 @@ pcoa_control_mucosal <- ps_redo_again %>%
 pcoa_control_mucosal
 
 beta_control_mucosal <- ps_redo_again %>%
-   ps_filter(Treatment.Period == "Stabilization" & Fraction == "M") %>%
+   ps_filter(Treatment.Period == "Stabilization" & Fraction == "M" & num_reads > 1000) %>%
    tax_agg(rank = "Species") %>%
    dist_calc(dist = "bray") %>%
    dist_permanova(variables = c("Colon.Segment", "Replicate"), n_perms = 999, seed = 123) %>%
    perm_get()
+beta_control_mucosal
 ```
 
 ## Diet Change
-Does diet induce a significant shift in the communities?
+Exploratory analysis to determine whether the diet induced a significant shift in the communities.
 ```{r}
 # Alpha Diversity
 ## t test for luminal AC1
 AC1_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC1" & Fraction == "L")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC1" & Fraction == "L" & num_reads > 1000)
 
 AC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+AC1_control_test <- t.test(observed_Genus ~ Treatment.Period, AC1_control_data) %>%
      print()
 
 ## t test for luminal TC1
 TC1_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC1" & Fraction == "L")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC1" & Fraction == "L" & num_reads > 1000)
 
 TC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+TC1_control_test <- t.test(observed_Genus ~ Treatment.Period, TC1_control_data) %>%
      print()
 
 ## t test for luminal DC1
 DC1_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC1" & Fraction == "L")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC1" & Fraction == "L" & num_reads > 1000)
 
 DC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC1_control_data) %>%
      print()
+DC1_control_test <- t.test(observed_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+
 ## t test for luminal AC2
 AC2_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC2" & Fraction == "L")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC2" & Fraction == "L" & num_reads > 1000)
 
 AC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+AC2_control_test <- t.test(observed_Genus ~ Treatment.Period, AC2_control_data) %>%
      print()
 
 ## t test for luminal TC2
 TC2_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC2" & Fraction == "L")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC2" & Fraction == "L" & num_reads > 1000)
 
 TC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+TC2_control_test <- t.test(observed_Genus ~ Treatment.Period, TC2_control_data) %>%
      print()
 
 ## t test for luminal DC2
 DC2_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC2" & Fraction == "L")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC2" & Fraction == "L" & num_reads > 1000)
 
 DC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC2_control_data) %>%
      print()
+DC2_control_test <- t.test(observed_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
 
 ## Boxplot for luminal Shannon Diversity
-shannon_luminal_box <- ps_redo_again %>%
-     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "L") %>%
+shannon_luminal_shannon_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "L" & num_reads > 1000) %>%
      ps_calc_diversity(rank = "Genus", index = "shannon") %>%
      samdat_tbl() %>%
      ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
-     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
-     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     geom_boxplot(width = 0.7, aes(color = Diet), outlier.shape = NA) +
+     geom_jitter(aes(color = Diet), size = 1.75, stroke = 0.75, show.legend = T) +
      theme_bw() +
      labs(x = "Shannon Diversity", title = "Luminal Shannon Diversity")
-shannon_luminal_box
+shannon_luminal_shannon_box
+
+shannon_luminal_observed_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "L" & num_reads > 1000) %>%
+     ps_calc_richness(rank = "Genus", index = "observed") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = observed_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Diet), outlier.shape = NA) +
+     geom_jitter(aes(color = Diet), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "# Observed Genera", title = "Luminal Observed Genus Count")
+shannon_luminal_observed_box
 
 ## t test for mucosal AC1
 AC1_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC1" & Fraction == "M")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC1" & Fraction == "M" & num_reads > 1000)
 
 AC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+AC1_control_test <- t.test(observed_Genus ~ Treatment.Period, AC1_control_data) %>%
      print()
 
 ## t test for mucosal TC1
 TC1_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC1" & Fraction == "M")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC1" & Fraction == "M" & num_reads > 1000)
 
 TC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+TC1_control_test <- t.test(observed_Genus ~ Treatment.Period, TC1_control_data) %>%
      print()
 
 ## t test for mucosal DC1
 DC1_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC1" & Fraction == "M")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC1" & Fraction == "M" & num_reads > 1000)
 
 DC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC1_control_data) %>%
      print()
+DC1_control_test <- t.test(observed_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+
 ## t test for mucosal AC2
 AC2_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC2" & Fraction == "M")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="AC2" & Fraction == "M" & num_reads > 1000)
 
 AC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+AC2_control_test <- t.test(observed_Genus ~ Treatment.Period, AC2_control_data) %>%
      print()
 
 ## t test for mucosal TC2
 TC2_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC2" & Fraction == "M")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="TC2" & Fraction == "M" & num_reads > 1000)
 
 TC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+TC2_control_test <- t.test(observed_Genus ~ Treatment.Period, TC2_control_data) %>%
      print()
 
 ## t test for mucosal DC2
 DC2_control_data <- sam_data %>%
-     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC2" & Fraction == "M")
+     subset(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Colon.Vessel =="DC2" & Fraction == "M" & num_reads > 1000)
 
 DC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC2_control_data) %>%
      print()
+DC2_control_test <- t.test(observed_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
 
 ## Boxplot for mucosal Shannon Diversity
-shannon_mucosal_box <- ps_redo_again %>%
-     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "M") %>%
+shannon_mucosal_shannon_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "M" & num_reads > 1000) %>%
      ps_calc_diversity(rank = "Genus", index = "shannon") %>%
      samdat_tbl() %>%
      ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
-     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
-     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     geom_boxplot(width = 0.7, aes(color = Diet), outlier.shape = NA) +
+     geom_jitter(aes(color = Diet), size = 1.75, stroke = 0.75, show.legend = T) +
      theme_bw() +
      labs(x = "Shannon Diversity", title = "Mucosal Shannon Diversity")
-shannon_mucosal_box
+shannon_mucosal_shannon_box
+
+## Boxplot for mucosal Observed Genera
+shannon_mucosal_observed_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment"), Fraction == "M" & num_reads > 1000) %>%
+     ps_calc_richness(rank = "Genus", index = "observed") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = observed_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Diet), outlier.shape = NA) +
+     geom_jitter(aes(color = Diet), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "# Observed Genera", title = "Mucosal Observed Genera")
+shannon_mucosal_observed_box
 
 # Beta Diversity
 ## Luminal
 pcoa_diet_luminal <- ps_redo_again %>%
- ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "L") %>%
+ ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "L" & num_reads > 1000) %>% 
  tax_agg(rank = "Species") %>%
  dist_calc(dist = "bray") %>%
  ord_calc(method = "PCoA") %>%
- ord_plot(alpha = 0.6, size = 2, color = "Treatment.Period") +
+ ord_plot(alpha = 0.6, size = 2, color = "Treatment.Period", shape = "Colon.Segment") +
  theme_classic(12) +
  coord_fixed(0.7) +
  theme_bw() +
@@ -570,17 +848,20 @@ pcoa_diet_luminal <- ps_redo_again %>%
 pcoa_diet_luminal
 
 beta_diet_luminal <- ps_redo_again %>%
-   ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "L") %>%
+   ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "L" & num_reads > 1000) %>%
    tax_agg(rank = "Species") %>%
    dist_calc(dist = "bray") %>%
-   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period", interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")), n_perms = 999, seed = 123) %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period"
+                                #, interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")
+                                ), 
+                  n_perms = 999, seed = 123) %>%
    perm_get()
 beta_diet_luminal
   
 
 ## Mucosal
 pcoa_diet_mucosal <- ps_redo_again %>%
- ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "M") %>%
+ ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "M" & num_reads > 1000) %>%
  tax_agg(rank = "Species") %>%
  dist_calc(dist = "bray") %>%
  ord_calc(method = "PCoA") %>%
@@ -593,10 +874,849 @@ pcoa_diet_mucosal <- ps_redo_again %>%
 pcoa_diet_mucosal
 
 beta_diet_mucosal <- ps_redo_again %>%
-   ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "M") %>%
+   ps_filter(Treatment.Period %in% c("Stabilization", "Diet Treatment") & Fraction == "M" & num_reads > 1000) %>%
    tax_agg(rank = "Species") %>%
    dist_calc(dist = "bray") %>%
-   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period", interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")), n_perms = 999, seed = 123) %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period"
+                                #, interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")
+                                ), n_perms = 999, seed = 123) %>%
+   perm_get()
+beta_diet_mucosal
+
+```
+
+## Exploratory analysis for digging in more on diet change including the stabilization period
+```{r}
+# Ordination to separate based on Fraction
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Fraction", fill = "Fraction",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+# This yields a plot with clear separation between luminal and mucosal fractions
+
+# Ordination to separate based on Colon Segment in the Luminal Samples
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L"& num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Colon.Segment", fill = "Colon.Segment",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Luminal AC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L" & Colon.Segment == "AC" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Luminal TC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L" & Colon.Segment == "TC" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Luminal DC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L" & Colon.Segment == "DC" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to separate based on Colon Segment in the Mucosal Samples
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M"& num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Colon.Segment", fill = "Colon.Segment",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Mucosal AC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M" & Colon.Segment == "AC" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Mucosal TC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M" & Colon.Segment == "TC" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Mucosal DC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M" & Colon.Segment == "DC" & num_reads > 1000) %>%
+ tax_transform(rank = "unique", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+```
+
+## Exploratory analysis for digging in more on diet change excluding the stabilization period
+```{r}
+# Ordination to separate based on Fraction
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & num_reads > 1000  & Diet %in% c("High Fiber", "High Protein")) %>%
+tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Fraction", fill = "Fraction",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+# This yields a plot with clear separation between luminal and mucosal fractions
+ps_redo_again %>%
+   ps_filter(Treatment.Period == "Diet Treatment" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Fraction", n_perms = 999, seed = 123) %>%
    perm_get()
 
+
+# Ordination to separate based on Colon Segment in the Luminal Samples
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L"& num_reads > 1000  & Diet %in% c("High Fiber", "High Protein")) %>%
+tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Colon.Segment", fill = "Colon.Segment",
+  shape = "circle", alpha = 0.5,
+  size = 4
+ )
+
+# Ordination to Separate Luminal AC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L" & Colon.Segment == "AC" & num_reads > 1000  & Diet %in% c("High Fiber", "High Protein")) %>%
+tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+
+# PERMANOVA for luminal AC
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "L" & Colon.Segment == "AC" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Diet", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+# Ordination to Separate Luminal TC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L" & Colon.Segment == "TC" & num_reads > 1000  & Diet %in% c("High Fiber", "High Protein")) %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+
+# PERMANOVA for luminal TC
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "L" & Colon.Segment == "TC" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Diet", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+# Ordination to Separate Luminal DC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "L" & Colon.Segment == "DC"  & Diet %in% c("High Fiber", "High Protein")) %>%
+tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+
+# PERMANOVA for luminal DC
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "L" & Colon.Segment == "DC" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Diet", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+# Ordination to separate based on Colon Segment in the Mucosal Samples
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M"& num_reads > 1000  & Diet %in% c("High Fiber", "High Protein")) %>%
+tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Colon.Segment", fill = "Colon.Segment",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+
+# PERMANOVA for Colon Segments in the Mucosal Samples
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "M" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Colon.Segment", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+# Ordination to Separate Mucosal AC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M" & Colon.Segment == "AC" & num_reads > 1000 & Diet %in% c("High Fiber", "High Protein")) %>%
+tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+
+# PERMANOVA for mucosal AC
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "M" & Colon.Segment == "AC" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Diet", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+# Ordination to Separate Mucosal TC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M" & Colon.Segment == "TC" & num_reads > 1000 & Diet %in% c("High Fiber", "High Protein")) %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+
+# PERMANOVA for mucosal TC
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "M" & Colon.Segment == "TC" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Diet", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+# Ordination to Separate Mucosal DC samples based on diet
+ps_redo_again %>%
+  ps_filter(Control == "True Sample" & Fraction == "M" & Colon.Segment == "DC" & num_reads > 1000 & Diet %in% c("High Fiber", "High Protein")) %>%
+ tax_transform(rank = "Species", trans = "identity") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(
+  method = "PCoA"
+ ) %>% 
+ ord_plot(
+  axes = c(1, 2),
+  colour = "Diet", fill = "Diet",
+  shape = "Inulin", alpha = 0.5,
+  size = 4
+ )
+# PERMANOVA for mucosal DC
+ps_redo_again %>%
+   ps_filter(Diet %in% c("High Fiber", "High Protein") & Fraction == "M" & Colon.Segment == "DC" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = "Diet", n_perms = 999, seed = 123) %>%
+   perm_get()
+
+```
+
+## Inulin Supplementation
+Does inulin supplementation induce a significant shift in the communities?
+```{r}
+# Alpha Diversity
+## t test for luminal AC1
+AC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="AC1" & Fraction == "L" & num_reads > 1000)
+
+AC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+AC1_control_test <- t.test(observed_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+
+## t test for luminal TC1
+TC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="TC1" & Fraction == "L" & num_reads > 1000)
+
+TC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+TC1_control_test <- t.test(observed_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+
+## t test for luminal DC1
+DC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="DC1" & Fraction == "L" & num_reads > 1000)
+
+DC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+DC1_control_test <- t.test(observed_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+
+## t test for luminal AC2
+AC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="AC2" & Fraction == "L" & num_reads > 1000)
+
+AC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+AC2_control_test <- t.test(observed_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+
+## t test for luminal TC2
+TC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="TC2" & Fraction == "L" & num_reads > 1000)
+
+TC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+TC2_control_test <- t.test(observed_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+
+## t test for luminal DC2
+DC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="DC2" & Fraction == "L" & num_reads > 1000)
+
+DC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
+DC2_control_test <- t.test(observed_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
+
+## Boxplot for luminal Shannon Diversity
+shannon_luminal_shannon_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin"), Fraction == "L" & num_reads > 1000) %>%
+     ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
+     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "Shannon Diversity", title = "Luminal Shannon Diversity")
+shannon_luminal_shannon_box
+
+shannon_luminal_observed_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin"), Fraction == "L" & num_reads > 1000) %>%
+     ps_calc_richness(rank = "Genus", index = "observed") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = observed_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
+     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "# Observed Genera", title = "Luminal Observed Genus Count")
+shannon_luminal_observed_box
+
+## t test for mucosal AC1
+AC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="AC1" & Fraction == "M" & num_reads > 1000)
+
+AC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+AC1_control_test <- t.test(observed_Genus ~ Treatment.Period, AC1_control_data) %>%
+     print()
+
+## t test for mucosal TC1
+TC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="TC1" & Fraction == "M" & num_reads > 1000)
+
+TC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+TC1_control_test <- t.test(observed_Genus ~ Treatment.Period, TC1_control_data) %>%
+     print()
+
+## t test for mucosal DC1
+DC1_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="DC1" & Fraction == "M" & num_reads > 1000)
+
+DC1_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+DC1_control_test <- t.test(observed_Genus ~ Treatment.Period, DC1_control_data) %>%
+     print()
+
+## t test for mucosal AC2
+AC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="AC2" & Fraction == "M" & num_reads > 1000)
+
+AC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+AC2_control_test <- t.test(observed_Genus ~ Treatment.Period, AC2_control_data) %>%
+     print()
+
+## t test for mucosal TC2
+TC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="TC2" & Fraction == "M" & num_reads > 1000)
+
+TC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+TC2_control_test <- t.test(observed_Genus ~ Treatment.Period, TC2_control_data) %>%
+     print()
+
+## t test for mucosal DC2
+DC2_control_data <- sam_data %>%
+     subset(Treatment.Period %in% c("Diet Treatment", "Inulin") & Colon.Vessel =="DC2" & Fraction == "M" & num_reads > 1000)
+
+DC2_control_test <- t.test(shannon_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
+DC2_control_test <- t.test(observed_Genus ~ Treatment.Period, DC2_control_data) %>%
+     print()
+
+## Boxplot for mucosal Shannon Diversity
+shannon_mucosal_shannon_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin"), Fraction == "M" & num_reads > 1000) %>%
+     ps_calc_diversity(rank = "Genus", index = "shannon") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = shannon_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
+     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "Shannon Diversity", title = "Mucosal Shannon Diversity")
+shannon_mucosal_shannon_box
+
+## Boxplot for mucosal Observed Genera
+shannon_mucosal_observed_box <- ps_redo_again %>%
+     ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin"), Fraction == "M" & num_reads > 1000) %>%
+     ps_calc_richness(rank = "Genus", index = "observed") %>%
+     samdat_tbl() %>%
+     ggplot(aes(y = observed_Genus, x = Colon.Vessel)) +
+     geom_boxplot(width = 0.7, aes(color = Treatment.Period), outlier.shape = NA) +
+     geom_jitter(aes(color = Treatment.Period), size = 1.75, stroke = 0.75, show.legend = T) +
+     theme_bw() +
+     labs(x = "# Observed Genera", title = "Mucosal Observed Genera")
+shannon_mucosal_observed_box
+
+# Beta Diversity
+## Luminal
+pcoa_diet_luminal <- ps_redo_again %>%
+ ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin") & Fraction == "L" & num_reads > 1000) %>% 
+ tax_agg(rank = "Species") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(method = "PCoA") %>%
+ ord_plot(alpha = 0.6, size = 2, color = "Treatment.Period", shape = "Colon.Segment") +
+ theme_classic(12) +
+ coord_fixed(0.7) +
+ theme_bw() +
+ labs(title = "Diet Luminal Beta Diversity") +
+ stat_ellipse(aes(color = Colon.Segment))
+pcoa_diet_luminal
+
+beta_diet_luminal <- ps_redo_again %>%
+   ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin") & Fraction == "L" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period"
+                                #, interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")
+                                ), 
+                  n_perms = 999, seed = 123) %>%
+   perm_get()
+beta_diet_luminal
+  
+
+## Mucosal
+pcoa_diet_mucosal <- ps_redo_again %>%
+ ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin") & Fraction == "M" & num_reads > 1000) %>%
+ tax_agg(rank = "Species") %>%
+ dist_calc(dist = "bray") %>%
+ ord_calc(method = "PCoA") %>%
+ ord_plot(alpha = 0.6, size = 2, color = "Treatment.Period", shape = "Colon.Segment") +
+ theme_classic(12) +
+ coord_fixed(0.7) +
+ theme_bw() +
+ labs(title = "Diet Mucosal Beta Diversity") +
+ stat_ellipse(aes(color = Colon.Segment))
+pcoa_diet_mucosal
+
+beta_diet_mucosal <- ps_redo_again %>%
+   ps_filter(Treatment.Period %in% c("Diet Treatment", "Inulin") & Fraction == "M" & num_reads > 1000) %>%
+   tax_agg(rank = "Species") %>%
+   dist_calc(dist = "bray") %>%
+   dist_permanova(variables = c("Colon.Segment", "Replicate", "Treatment.Period"
+                                #, interactions = c("Treatment.Period*Replicate", "Treatment.Period*Colon.Segment")
+                                ), n_perms = 999, seed = 123) %>%
+   perm_get()
+beta_diet_mucosal
+
+```
+
+# Diversity over Time
+```{r}
+# Convert date from YYMMDD to proper Date format
+sam_data <- sam_data %>%
+ mutate(Date = ymd(Date))
+
+sam_data_luminal <- subset(sam_data, Control == "True Sample" & Fraction == "L" & num_reads > 1000)
+sam_data_mucosal <- subset(sam_data, Control == "True Sample" & Fraction == "M" & num_reads > 1000)
+
+# Luminal Shannon Diversity
+ggplot(sam_data_luminal, aes(x = Date, y = shannon_Genus, color = Colon.Vessel, group = Colon.Vessel)) +
+ geom_point() +
+ geom_line() +
+ labs(title = "Luminal Shannon Diversity Over Time",
+ x = "Date",
+ y = "Shannon Diversity (Genus)") +
+ theme_minimal()
+
+# Mucosal Shannon Diversity
+ggplot(sam_data_mucosal, aes(x = Date, y = shannon_Genus, color = Colon.Vessel, group = Colon.Vessel)) +
+ geom_point() +
+ geom_line() +
+ labs(title = "Mucosal Shannon Diversity Over Time",
+ x = "Date",
+ y = "Shannon Diversity (Genus)") +
+ theme_minimal()
+
+# Luminal Observed Richness
+ggplot(sam_data_luminal, aes(x = Date, y = observed_Genus, color = Colon.Vessel, group = Colon.Vessel)) +
+ geom_point() +
+ geom_line() +
+ labs(title = "Luminal Observed Richness Over Time",
+ x = "Date",
+ y = "# Observed Genera") +
+ theme_minimal()
+
+# Mucosal Observed Richness
+ggplot(sam_data_mucosal, aes(x = Date, y = observed_Genus, color = Colon.Vessel, group = Colon.Vessel)) +
+ geom_point() +
+ geom_line() +
+ labs(title = "Mucosal Observed Richness Over Time",
+ x = "Date",
+ y = "# Observed Genera") +
+ theme_minimal()
+
+```
+
+
+# Bray-Curtis based dissimilarity for each day during stabilization
+```{r}
+# start with just the stabilization phyloseq object
+ps_stabilization <- ps_redo_again %>%
+  ps_filter(Treatment.Period == "Stabilization")
+
+# agglomerate at the genus level
+ps.genus <- tax_glom(ps_stabilization, taxrank = "Genus")
+ps.genus <- subset_taxa(ps.genus, !is.na(Genus))
+
+dates <- sort(unique(sample_data(ps_stabilization)$Date))
+
+bc_list <- vector("list", length(dates))
+
+for(i in seq_along(dates)) {
+
+    d <- dates[i]
+
+    ps_day <- subset_samples(
+        ps_stabilization,
+        Date == d
+    )
+
+    ps_day <- prune_taxa(
+        taxa_sums(ps_day) > 0,
+        ps_day
+    )
+
+    bc_mat <- as.matrix(
+        phyloseq::distance(
+            ps_day,
+            method = "bray"
+        )
+    )
+
+    pairs <- which(
+        upper.tri(bc_mat),
+        arr.ind = TRUE
+    )
+
+    bc_df <- data.frame(
+        Sample1 = rownames(bc_mat)[pairs[,1]],
+        Sample2 = colnames(bc_mat)[pairs[,2]],
+        BrayCurtis = bc_mat[upper.tri(bc_mat)],
+        Date = d,
+        stringsAsFactors = FALSE
+    )
+
+    bc_list[[i]] <- bc_df
+}
+
+bc_all <- do.call(rbind, bc_list)
+rownames(bc_all) <- NULL
+
+
+
+
+# Parse sample IDs
+
+bc_all <- bc_all %>%
+  mutate(
+    Segment1   = str_match(Sample1, "_(AC|TC|DC)[12]_")[,2],
+    Segment2   = str_match(Sample2, "_(AC|TC|DC)[12]_")[,2],
+
+    Replicate1 = str_match(Sample1, "_(AC|TC|DC)([12])_")[,3],
+    Replicate2 = str_match(Sample2, "_(AC|TC|DC)([12])_")[,3],
+
+    Fraction1  = str_match(Sample1, "_DR_([LM])_")[,2],
+    Fraction2  = str_match(Sample2, "_DR_([LM])_")[,2]
+  )
+
+# add comparison types
+bc_all$ComparisonType <- "Other"
+
+bc_all$ComparisonType[
+  bc_all$Segment1 == bc_all$Segment2 &
+  bc_all$Fraction1 == bc_all$Fraction2 &
+  bc_all$Replicate1 != bc_all$Replicate2
+] <- "Matched_Replicates"
+
+bc_all$ComparisonType[
+  bc_all$Segment1 == bc_all$Segment2 &
+  bc_all$Replicate1 == bc_all$Replicate2 &
+  bc_all$Fraction1 != bc_all$Fraction2
+] <- "Luminal_vs_Mucosal"
+
+bc_all$ComparisonType[
+  bc_all$Replicate1 == bc_all$Replicate2 &
+  bc_all$Fraction1 == bc_all$Fraction2 &
+  ((bc_all$Segment1 == "AC" & bc_all$Segment2 == "TC") |
+   (bc_all$Segment1 == "TC" & bc_all$Segment2 == "AC"))
+] <- "AC_vs_TC"
+
+bc_all$ComparisonType[
+  bc_all$Replicate1 == bc_all$Replicate2 &
+  bc_all$Fraction1 == bc_all$Fraction2 &
+  ((bc_all$Segment1 == "TC" & bc_all$Segment2 == "DC") |
+   (bc_all$Segment1 == "DC" & bc_all$Segment2 == "TC"))
+] <- "TC_vs_DC"
+
+bc_all$ComparisonType[
+  bc_all$Replicate1 == bc_all$Replicate2 &
+  bc_all$Fraction1 == bc_all$Fraction2 &
+  ((bc_all$Segment1 == "AC" & bc_all$Segment2 == "DC") |
+   (bc_all$Segment1 == "DC" & bc_all$Segment2 == "AC"))
+] <- "AC_vs_DC"
+
+table(bc_all$ComparisonType)
+
+bc_all$MatchedReplicate <-
+  bc_all$Segment1 == bc_all$Segment2 &
+  bc_all$Fraction1 == bc_all$Fraction2 &
+  bc_all$Replicate1 != bc_all$Replicate2
+
+
+# Mean dissimilarities through time
+bc_summary <- bc_all %>%
+  group_by(Date, ComparisonType) %>%
+  summarize(
+    MeanBC = mean(BrayCurtis),
+    SDBC = sd(BrayCurtis),
+    N = n(),
+    .groups = "drop"
+  )
+
+
+# Matched replicate dissimilarities compared to non-matched replicates
+bc_summary <- bc_all %>%
+  group_by(Date, MatchedReplicate) %>%
+  summarize(
+    MeanBC = mean(BrayCurtis),
+    SD = sd(BrayCurtis),
+    n = n(),
+    .groups = "drop"
+  )
+
+bc_summary
+
+# statistical test comparing matched replicates to non-matched pairs
+daily_tests <- bc_all %>%
+  group_by(Date) %>%
+  summarize(
+    p.value = wilcox.test(
+      BrayCurtis ~ MatchedReplicate
+    )$p.value
+  )
+# effect sizes
+bc_effects <- bc_all %>%
+  group_by(Date) %>%
+  summarize(
+    MeanMatched =
+      mean(BrayCurtis[MatchedReplicate]),
+
+    MeanNonMatched =
+      mean(BrayCurtis[!MatchedReplicate]),
+
+    Difference =
+      MeanNonMatched - MeanMatched
+  )
+
+# trying a permutation test instead
+dates <- unique(bc_all$Date)
+
+perm_results <- vector(
+  "list",
+  length(dates)
+)
+
+for(i in seq_along(dates)) {
+
+  d <- dates[i]
+
+  bc_day <- subset(
+    bc_all,
+    Date == d
+  )
+
+  obs_diff <-
+    mean(
+      bc_day$BrayCurtis[
+        !bc_day$MatchedReplicate
+      ]
+    ) -
+    mean(
+      bc_day$BrayCurtis[
+        bc_day$MatchedReplicate
+      ]
+    )
+
+  perm_diff <- replicate(
+
+    10000,
+
+    {
+
+      shuffled <-
+        sample(
+          bc_day$MatchedReplicate
+        )
+
+      mean(
+        bc_day$BrayCurtis[
+          !shuffled
+        ]
+      ) -
+      mean(
+        bc_day$BrayCurtis[
+          shuffled
+        ]
+      )
+
+    }
+
+  )
+
+  p_perm <-
+    mean(
+      perm_diff >= obs_diff
+    )
+
+  perm_results[[i]] <-
+    data.frame(
+      Date = d,
+      ObservedDifference = obs_diff,
+      PermutationP = p_perm
+    )
+
+}
+
+perm_results <- bind_rows(
+  perm_results
+)
 ```
