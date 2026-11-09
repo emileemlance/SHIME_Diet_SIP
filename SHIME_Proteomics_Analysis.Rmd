@@ -157,7 +157,7 @@ labelled_data_glucose <- read_tsv(file.path(proteomics_dir,"Gut_simulator_lumina
 taxonomy <- read.delim(file.path(proteomics_dir,"genomes-all_metadata (4).tsv", header=TRUE))
 
 # Metadata
-sam_table <- read_tsv(file.path(proteomics_dir,"sample_metadata.csv"))
+sam_table <- read_tsv(file.path(proteomics_dir,"proteomics_sample_metadata.csv"))
 ```
 
 # Formatting
