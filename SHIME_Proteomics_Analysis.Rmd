@@ -820,32 +820,6 @@ anova(ms2_mod)
 ```
 
 # Taxonomic-Level Analysis
-## Taxonomic-Level Label Significance - Luminal AC samples only
-```{r}
-# Identify samples to use in building distributions
-samples_of_interest <- sam_table %>%
-  filter(Vessel == "AC", Fraction == "L", Timepoint %in% c("8", "16", "24"), Substrate == "Inulin") %>%
-  pull(Sample)
-
-labeled_cols   <- paste0("Labeled_", samples_of_interest)
-unlabeled_cols <- paste0("Unlabeled_", samples_of_interest)
-
-# Create a summary at the genus level for the PSMs to use for distribution creation
-genus_summary <- combined_nondegenerate_genus %>%
-  rownames_to_column("Genus") %>%
-  
-  mutate(
-    Unlabeled = rowSums(select(., all_of(unlabeled_cols)), na.rm = TRUE),
-    Labeled   = rowSums(select(., all_of(labeled_cols)),   na.rm = TRUE)
-  ) %>%
-  
-  mutate(Total = Unlabeled + Labeled) %>%
-  
-  select(Genus, Unlabeled, Labeled, Total)
-
-# Create distributions
-genus_distribution_results <- hypergeom_test(genus_summary)
-```
 
 ## Taxonomic-Level Label Significance - All Samples
 ```{r}
@@ -866,7 +840,7 @@ genus_summary <- combined_nondegenerate_genus %>%
 
 results <- hypergeom_test(genus_summary)
 
-results <- results %>%
+sig_taxa_all_results <- results %>%
  mutate(
    p_adj =
      p.adjust(
@@ -875,7 +849,7 @@ results <- results %>%
      )
  )
 
-sig_taxa <- results %>% filter(p_value < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
+sig_taxa_all <- sig_taxa_all_results %>% filter(p_adj < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
 
 ```
 
@@ -903,7 +877,18 @@ genus_summary <- combined_nondegenerate_genus %>%
   select(Genus, Unlabeled, Labeled, Total)
 
 # Create distributions
-sig_taxa_L_AC_results <- hypergeom_test(genus_summary)
+results <- hypergeom_test(genus_summary)
+
+sig_taxa_L_AC_results <- results %>%
+ mutate(
+   p_adj =
+     p.adjust(
+       p_value,
+       method = "BH"
+     )
+ )
+
+sig_taxa_L_AC <- sig_taxa_L_AC_results %>% filter(p_adj < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
 ```
 
 ## Taxonomic-Level Richness
@@ -1374,7 +1359,7 @@ ggsave(file = file.path(figures_dir,"temporal_enrichment_boxplot.svg"), plot =te
 ## Taxonomic Label Frequency (Figure 5)
 ```{r}
 # This is the results using the subsetting above for just the AC-L samples from labeled timepoints
-sig_taxa_L_AC <- sig_taxa_L_AC_results %>% filter(p_value < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
+sig_taxa_L_AC <- sig_taxa_L_AC_results %>% filter(p_adj < 0.05) %>% column_to_rownames(var = "Genus") %>% rownames()
 
 # Pull sample names + 0 hour samples
 samples_of_interest <- sam_table %>%
@@ -1386,7 +1371,7 @@ labeled_cols   <- paste0("Labeled_", samples_of_interest)
 L_AC_labeled_nondegenerate_genus <- combined_nondegenerate_genus[ ,labeled_cols]
 
 # Filter based on significance results
-L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus[rownames(L_AC_labeled_nondegenerate_genus) %in% sig_taxa, ]
+L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus[rownames(L_AC_labeled_nondegenerate_genus) %in% sig_taxa_L_AC, ]
 L_AC_labeled_nondegenerate_genus[is.na(L_AC_labeled_nondegenerate_genus)] <- 0
 L_AC_labeled_nondegenerate_genus <- L_AC_labeled_nondegenerate_genus %>%
   rename_with(~ str_remove(.x, "Labeled_"))
