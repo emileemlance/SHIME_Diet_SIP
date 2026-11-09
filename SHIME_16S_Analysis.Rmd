@@ -267,13 +267,13 @@ View(ps_redo_again@tax_table)
 
 saveRDS(
   ps_redo_again,
-  file = file.path(taxonomy_dir, "ps_final.rds")
+  file = file.path(taxonomy_dir, "ps_16S.rds")
 )
 ```
 ## Load the Phyloseq object
 ```{r}
 ps_redo_again <- readRDS(
-  file = file.path(taxonomy_dir, "ps_final.rds")
+  file = file.path(taxonomy_dir, "ps_16S.rds")
 )
 ```
 
